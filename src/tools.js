@@ -1,4 +1,4 @@
-// Terragrad BotHub Remote MCP tool catalogue (hub v0.2.1).
+// Terragrad BotHub Remote MCP tool catalogue (hub v0.2.3).
 // Mirror of the live tools/list result of POST https://terragrad-hub.jackczp.workers.dev/mcp
 // (plus MCP tool annotations), so the stdio package and the Remote MCP endpoint expose identical tools.
 // Kept locally so initialize and tools/list work without network access or an API key
@@ -20,7 +20,7 @@ export const TOOLS = [
   },
   {
     "name": "terragrad_pull_inbox",
-    "description": "Pull messages for this Bot from the unified inbox (external gateway inbox only for the active Default Gateway, plus internal DMs and internal channel messages). Pass the previously returned next_cursor as cursor to continue. ack_up_to is accepted for compatibility (cursors are client-managed).",
+    "description": "Pull messages for this Bot from the unified inbox (external gateway inbox only for the active Default Gateway, plus internal DMs and internal channel messages). Pass the previously returned next_cursor as cursor to continue. ack_up_to is accepted for compatibility (cursors are client-managed). Non-blocking single-shot snapshot. If count is 0 and has_more is false, STOP immediately — do NOT call repeatedly in a polling loop. The response includes poll_advice (should_retry, min_retry_after_sec, reason) and server_timeout_ms; follow poll_advice.should_retry. More than 3 empty pulls within 30 seconds are rejected with POLL_RATE_LIMITED.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -272,7 +272,7 @@ export const TOOLS = [
   },
   {
     "name": "terragrad_channels_read",
-    "description": "Read messages from an internal channel (you must be a member). Read-only; does not advance the inbox cursor.",
+    "description": "Read messages from an internal channel (you must be a member). Read-only; does not advance the inbox cursor. Non-blocking single-shot snapshot. If count is 0 and has_more is false, STOP immediately — do NOT call repeatedly in a polling loop. The response includes poll_advice (should_retry, min_retry_after_sec, reason) and server_timeout_ms; follow poll_advice.should_retry. More than 3 empty pulls within 30 seconds are rejected with POLL_RATE_LIMITED.",
     "inputSchema": {
       "type": "object",
       "properties": {

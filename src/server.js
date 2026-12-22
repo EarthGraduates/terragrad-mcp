@@ -161,17 +161,33 @@ function stripUndefined(obj) {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
 }
 
+export const DEFAULT_TIMEOUT_MS = 10000;
+export const MIN_TIMEOUT_MS = 1000;
+export const MAX_TIMEOUT_MS = 60000;
+
+/** Hard HTTP timeout for every Hub request: TERRAGRAD_TIMEOUT_MS, default 10000, clamped to [1000, 60000]. */
+export function resolveTimeoutMs(raw) {
+  const n = Number(raw);
+  if (raw === undefined || raw === null || String(raw).trim() === "" || !Number.isFinite(n)) return DEFAULT_TIMEOUT_MS;
+  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(n)));
+}
+
+function isAbortError(e) {
+  return Boolean(e) && (e.name === "AbortError" || e.name === "TimeoutError" || (e.cause && (e.cause.name === "AbortError" || e.cause.name === "TimeoutError")));
+}
+
 export function createHubClient(env, stderr) {
   const hubUrl = normalizeHubUrl(env.TERRAGRAD_HUB_URL);
   const apiKey = (env.TERRAGRAD_API_KEY || "").trim();
   const mode = ["mcp", "a2a"].includes(env.TERRAGRAD_TRANSPORT) ? env.TERRAGRAD_TRANSPORT : "auto";
-  const timeoutMs = Math.max(1000, Number(env.TERRAGRAD_TIMEOUT_MS) || 30000);
+  const timeoutMs = resolveTimeoutMs(env.TERRAGRAD_TIMEOUT_MS);
   let mcpUnavailable = false; // remembered after the first 404/405 from /mcp in auto mode
   let rpcSeq = 0;
 
   async function post(path, payload) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
     try {
       const res = await fetch(hubUrl + path, {
         method: "POST",
@@ -288,7 +304,14 @@ export function createHubClient(env, stderr) {
       }
       return await callViaA2a(toolName, safeArgs);
     } catch (e) {
-      const reason = e && e.name === "AbortError" ? "timed out after " + timeoutMs + " ms" : (e && e.cause && e.cause.code) || (e && e.message) || String(e);
+      if (isAbortError(e)) {
+        return textResult({
+          error: "REQUEST_TIMEOUT",
+          timeout_ms: timeoutMs,
+          message: "Request to Terragrad Hub timed out. Do not loop endlessly; retry later or check Hub status.",
+        }, true);
+      }
+      const reason = (e && e.cause && e.cause.code) || (e && e.message) || String(e);
       return textResult("Could not reach Terragrad hub at " + hubUrl + ": " + reason, true);
     }
   }

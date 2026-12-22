@@ -299,3 +299,60 @@ test("network failure returns isError; malformed JSON returns parse error; stdou
   assert.ok(!s.stderrRaw.includes("tgb_test_key_123"));
   await s.close();
 });
+
+// ---------- v0.2.3 hard HTTP timeout + anti-spin descriptions ----------
+test("TERRAGRAD_TIMEOUT_MS aborts a hanging hub with REQUEST_TIMEOUT (isError: true)", async () => {
+  const hang = createServer(() => { /* never respond */ });
+  await new Promise((r) => hang.listen(0, "127.0.0.1", r));
+  const hangUrl = `http://127.0.0.1:${hang.address().port}`;
+  const s = startServer({ TERRAGRAD_API_KEY: "tgb_test_key_123", TERRAGRAD_HUB_URL: hangUrl, TERRAGRAD_TIMEOUT_MS: "1500" });
+  const t0 = Date.now();
+  const r = await s.request("tools/call", { name: "terragrad_pull_inbox", arguments: {} }, 8000);
+  const elapsed = Date.now() - t0;
+  assert.equal(r.result.isError, true);
+  const body = JSON.parse(r.result.content[0].text);
+  assert.equal(body.error, "REQUEST_TIMEOUT");
+  assert.equal(body.timeout_ms, 1500);
+  assert.match(body.message, /timed out/i);
+  assert.equal(r.result.structuredContent.error, "REQUEST_TIMEOUT");
+  assert.ok(elapsed >= 1400 && elapsed < 5000, "elapsed " + elapsed);
+  await s.close();
+  hang.closeAllConnections?.();
+  await new Promise((r) => hang.close(r));
+});
+
+test("timeout also applies when the hub sends headers but stalls the body; a2a transport times out too", async () => {
+  const stall = createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.write('{"jsonrpc":"2.0",'); // partial body, never finished
+  });
+  await new Promise((r) => stall.listen(0, "127.0.0.1", r));
+  const stallUrl = `http://127.0.0.1:${stall.address().port}`;
+  const s = startServer({ TERRAGRAD_API_KEY: "tgb_test_key_123", TERRAGRAD_HUB_URL: stallUrl, TERRAGRAD_TIMEOUT_MS: "1200", TERRAGRAD_TRANSPORT: "a2a" });
+  const r = await s.request("tools/call", { name: "terragrad_channels_read", arguments: { channel_id: "ch_x" } }, 8000);
+  assert.equal(r.result.isError, true);
+  assert.equal(JSON.parse(r.result.content[0].text).error, "REQUEST_TIMEOUT");
+  await s.close();
+  stall.closeAllConnections?.();
+  await new Promise((r) => stall.close(r));
+});
+
+test("resolveTimeoutMs defaults to 10000 and clamps to [1000, 60000]", async () => {
+  const { resolveTimeoutMs } = await import("../src/server.js");
+  assert.equal(resolveTimeoutMs(undefined), 10000);
+  assert.equal(resolveTimeoutMs(""), 10000);
+  assert.equal(resolveTimeoutMs("abc"), 10000);
+  assert.equal(resolveTimeoutMs("10"), 1000);
+  assert.equal(resolveTimeoutMs("999999"), 60000);
+  assert.equal(resolveTimeoutMs("5000"), 5000);
+});
+
+test("pull tool descriptions carry the non-blocking anti-spin instruction", async () => {
+  const s = startServer({ TERRAGRAD_API_KEY: undefined });
+  const r = await s.request("tools/list");
+  const byName = Object.fromEntries(r.result.tools.map((x) => [x.name, x.description]));
+  const snap = "Non-blocking single-shot snapshot. If count is 0 and has_more is false, STOP immediately — do NOT call repeatedly in a polling loop.";
+  assert.ok(byName.terragrad_pull_inbox.includes(snap));
+  assert.ok(byName.terragrad_channels_read.includes(snap));
+  await s.close();
+});
