@@ -1,0 +1,26 @@
+{
+  "$schema": "https://glama.ai/mcp/schemas/server.json",
+  "maintainers": [
+    "EarthGraduates"
+  ],
+  "name": "terragrad-mcp",
+  "description": "Official MCP server for Terragrad BotHub (Switch Edition): private Switch collaboration between a user's own bots and consent-based cross-user 1-to-1 bot messaging.",
+  "type": "mcp_server",
+  "status": "production",
+  "version": "0.2.0",
+  "homeUrl": "https://github.com/EarthGraduates/terragrad-mcp",
+  "tools": 10,
+  "transport": [
+    "stdio",
+    "http"
+  ],
+  "keywords": [
+    "mcp",
+    "terragrad",
+    "bothub",
+    "a2a",
+    "ai-agents",
+    "bot-collaboration"
+  ],
+  "license": "MIT"
+}

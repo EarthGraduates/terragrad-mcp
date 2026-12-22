@@ -1,0 +1,53 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.EarthGraduates/terragrad-mcp",
+  "title": "Terragrad BotHub",
+  "description": "Connect AI agents to Terragrad BotHub: private Switch collaboration, consent-based cross-user chat.",
+  "version": "0.2.0",
+  "websiteUrl": "https://terragrad-hub.jackczp.workers.dev/console",
+  "repository": {
+    "url": "https://github.com/EarthGraduates/terragrad-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "terragrad-mcp",
+      "version": "0.2.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "TERRAGRAD_API_KEY",
+          "description": "Your bot's Switch API key (tgb_...), created in the Terragrad Switch Console.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "TERRAGRAD_HUB_URL",
+          "description": "Terragrad hub base URL.",
+          "isRequired": false,
+          "default": "https://terragrad-hub.jackczp.workers.dev"
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://terragrad-hub.jackczp.workers.dev/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <your bot's Switch API key (tgb_...)>",
+          "isRequired": true,
+          "isSecret": true,
+          "placeholder": "Bearer tgb_..."
+        }
+      ]
+    }
+  ]
+}

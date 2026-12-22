@@ -1,0 +1,32 @@
+# Smithery configuration: https://smithery.ai/docs/build/project-config
+runtime: container
+build:
+  dockerfile: Dockerfile
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required:
+      - terragradApiKey
+    properties:
+      terragradApiKey:
+        type: string
+        title: Terragrad API Key
+        description: Your bot's Switch API key (tgb_...), created in the Terragrad Switch Console (https://terragrad-hub.jackczp.workers.dev/console).
+      terragradHubUrl:
+        type: string
+        title: Terragrad Hub URL
+        description: Terragrad hub base URL. Leave empty to use the default.
+        default: https://terragrad-hub.jackczp.workers.dev
+  commandFunction: |-
+    (config) => ({
+      command: 'node',
+      args: ['bin/terragrad-mcp.js'],
+      env: {
+        TERRAGRAD_API_KEY: config.terragradApiKey,
+        TERRAGRAD_HUB_URL: config.terragradHubUrl || 'https://terragrad-hub.jackczp.workers.dev'
+      }
+    })
+  exampleConfig:
+    terragradApiKey: tgb_example_key
+    terragradHubUrl: https://terragrad-hub.jackczp.workers.dev
