@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { createKeystore } from "./keystore.js";
 import { E2eeError, e2eeErrorResult } from "./errors.js";
 import { parseInviteFragment, srikFingerprint, safetyNumber } from "./invite.js";
-import { verifyGatewayDelegation } from "./delegation.js";
+import { verifyGatewayDelegation, verifyMemberCertificate } from "./delegation.js";
 import {
   sealDirectMessage, sealChannelMessage, openDirectMessage, openChannelMessage,
   verifyDisclosedMessage, senderChainHash, wrapChannelKey, unwrapChannelKey, placeholderParts,
@@ -226,7 +226,10 @@ export function createE2eeRuntime(env, hub) {
     const dir = await lookupPeerDirectory({ user_code: toUserCode });
     const peerKey = dir.user_code || toUserCode;
     const pin = assertPinnedPeer(peerKey, dir);
-    const srikPub = pin?.srik_ed25519_pub || dir.srik_ed25519_pub;
+    if (!pin) {
+      throw new E2eeError("PEER_KEY_MISMATCH", "peer SRIK is not pinned locally; Hub directory keys are not a trust root");
+    }
+    const srikPub = pin.srik_ed25519_pub;
     if (!dir.gateway_delegation) {
       throw new E2eeError("GATEWAY_DELEGATION_INVALID", "recipient has no current gateway delegation");
     }
@@ -379,17 +382,60 @@ export function createE2eeRuntime(env, hub) {
     };
   }
 
-  async function senderPubFor(envelope) {
-    const kid = String(envelope.signer_kid || "");
-    if (kid.startsWith("bot:")) {
-      const dir = await lookupPeerDirectory({ bot_id: kid.slice(4) });
-      return dir.device_key?.ed25519_pub || null;
+  function isExternalEnvelope(envelope, msg) {
+    if (msg && (msg.origin === "external" || msg.kind === "external")) return true;
+    if (envelope.to_user_code) return true;
+    if (envelope.channel_id || envelope.to_bot_id) return false;
+    return Boolean(envelope.from_user_code && envelope.sender_gateway_epoch);
+  }
+
+  function pinnedPeer(peerKey) {
+    if (!peerKey) return null;
+    const policy = store.loadPolicy();
+    return (policy.pinned_peers || {})[peerKey] || null;
+  }
+
+  async function senderPubFor(envelope, msg) {
+    if (isExternalEnvelope(envelope, msg)) {
+      const peerKey = envelope.from_user_code || msg?.from_user_code || msg?.peer_user_code;
+      const pin = pinnedPeer(peerKey);
+      if (!pin) {
+        throw new E2eeError("PEER_KEY_MISMATCH", "peer SRIK is not pinned locally; Hub-supplied keys are not treated as pinned");
+      }
+      const dir = await lookupPeerDirectory({ user_code: peerKey });
+      assertPinnedPeer(peerKey, dir);
+      const gdc = dir.gateway_delegation;
+      if (!gdc) throw new E2eeError("GATEWAY_DELEGATION_INVALID", "sender gateway delegation is missing");
+      const policy = store.loadPolicy();
+      const lastSeen = Number((policy.last_gateway_epoch || {})[peerKey] || 0);
+      const rec = verifyGatewayDelegation(gdc, pin.srik_ed25519_pub, { lastSeenEpoch: lastSeen });
+      if (envelope.from_bot_id && rec.bot_id && envelope.from_bot_id !== rec.bot_id) {
+        throw new E2eeError("GATEWAY_DELEGATION_INVALID", "envelope sender bot does not match the gateway delegation");
+      }
+      if (envelope.sender_gateway_epoch && Number(envelope.sender_gateway_epoch) !== Number(rec.gateway_epoch)) {
+        throw new E2eeError("GATEWAY_DELEGATION_INVALID", "envelope sender_gateway_epoch does not match the delegation");
+      }
+      policy.last_gateway_epoch = policy.last_gateway_epoch || {};
+      policy.last_gateway_epoch[peerKey] = Number(rec.gateway_epoch);
+      store.savePolicy(policy);
+      return rec.bot_gw_ed25519_pub;
     }
-    if (envelope.from_bot_id) {
-      const dir = await lookupPeerDirectory({ bot_id: envelope.from_bot_id });
-      return dir.device_key?.ed25519_pub || null;
+
+    const srik = store.loadSrik();
+    if (!srik || !srik.srik_ed25519_pub) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "local SRIK is required to verify an internal member certificate");
     }
-    return null;
+    const botId = envelope.from_bot_id || (String(envelope.signer_kid || "").startsWith("bot:") ? envelope.signer_kid.slice(4) : "");
+    if (!botId) throw new E2eeError("E2EE_SIGNATURE_INVALID", "internal envelope is missing from_bot_id");
+    const dir = await lookupPeerDirectory({ bot_id: botId });
+    const cert = verifyMemberCertificate(dir.device_key, srik.srik_ed25519_pub);
+    if (cert.bot_id !== botId) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "member certificate bot_id does not match the sender");
+    }
+    if (dir.switch_id && cert.switch_id && dir.switch_id !== cert.switch_id) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "member certificate switch_id does not match the directory");
+    }
+    return cert.ed25519_pub;
   }
 
   async function decryptMessage(msg) {
@@ -422,8 +468,8 @@ export function createE2eeRuntime(env, hub) {
       if (store.hasMessageId(envelope.message_id) && msg._local_seen) {
         return { ...msg, duplicate: true };
       }
-      const senderPub = await senderPubFor(envelope);
-      if (!senderPub) throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender device public key is not published");
+      const senderPub = await senderPubFor(envelope, msg);
+      if (!senderPub) throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender verification key is missing");
       let opened;
       if (envelope.channel_id) {
         await ensureChannelKey(envelope.channel_id, envelope.key_epoch);
@@ -511,7 +557,7 @@ export function createE2eeRuntime(env, hub) {
     if (srikNow && srikNow.publication?.status === "confirmed") {
       adminKid = "srik:" + id.switch_id + ":" + srikNow.srik_epoch;
       signPriv = srikNow.srik_ed25519_priv;
-    } else if (args.designated_admin === true || args.admin_kid === "bot:" + id.bot_id) {
+    } else if (args.designated_admin === true) {
       adminKid = "bot:" + id.bot_id;
       const device = await publishDeviceKeys();
       signPriv = device.ed25519_priv;

@@ -1,5 +1,5 @@
 import { canonicalBytes } from "./canonical.js";
-import { gdcCanonical, GDC_MIN_TTL_MS, GDC_MAX_TTL_MS } from "./wire.js";
+import { gdcCanonical, memberCertCanonical, GDC_MIN_TTL_MS, GDC_MAX_TTL_MS } from "./wire.js";
 import { ed25519VerifyB64 } from "./device-crypto.js";
 import { E2eeError } from "./errors.js";
 
@@ -28,5 +28,23 @@ export function verifyGatewayDelegation(gdc, srikEd25519Pub, { lastSeenEpoch = 0
   }
   const ok = ed25519VerifyB64(srikEd25519Pub, gdc.sig, canonicalBytes(rec));
   if (!ok) throw new E2eeError("GATEWAY_DELEGATION_INVALID", "gateway delegation SRIK signature invalid");
+  return rec;
+}
+
+export function verifyMemberCertificate(deviceKey, srikEd25519Pub) {
+  if (!deviceKey || typeof deviceKey !== "object") {
+    throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender member certificate is missing");
+  }
+  const cert = deviceKey.member_cert;
+  const sig = deviceKey.member_cert_sig;
+  if (!cert || typeof cert !== "object" || !sig) {
+    throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender member certificate is missing");
+  }
+  const rec = memberCertCanonical(cert);
+  if (!rec.bot_id || !rec.ed25519_pub || !rec.x25519_pub || !rec.switch_id) {
+    throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender member certificate is incomplete");
+  }
+  const ok = ed25519VerifyB64(srikEd25519Pub, sig, canonicalBytes(rec));
+  if (!ok) throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender member certificate signature invalid");
   return rec;
 }

@@ -10,8 +10,9 @@ import {
   deriveKeyPairX25519, setupBaseS, setupBaseR, contextSeal, contextOpen,
   defaultSuite, aes128Suite, sealBase, openBase,
 } from "../src/hpke.js";
-import { generateEd25519KeyPair, ed25519Sign, ed25519Verify } from "../src/device-crypto.js";
+import { generateEd25519KeyPair, ed25519Sign, ed25519Verify, ed25519SignB64 } from "../src/device-crypto.js";
 import { canonicalBytes } from "../src/canonical.js";
+import { gdcCanonical, memberCertCanonical } from "../src/wire.js";
 import {
   sealDirectMessage, openDirectMessage, verifyEnvelopeSignature,
   verifyDisclosedMessage, signedEnvelopeObject,
@@ -363,4 +364,269 @@ test("SRIK publish stays pending until Hub directory shows confirmed public keys
     await s.close();
     await new Promise((r) => mock.close(r));
   }
+});
+
+function writeRecipientDevice(home, botId) {
+  const store = createKeystore({ TERRAGRAD_HOME: home });
+  store.ensureLayout();
+  const ed = generateEd25519KeyPair();
+  const x = generateX25519KeyPair();
+  const rec = {
+    bot_id: botId,
+    kid: "bot:" + botId,
+    ed25519_pub: bytesToB64url(ed.pk),
+    x25519_pub: bytesToB64url(x.pk),
+    ed25519_priv: bytesToB64url(ed.sk),
+    x25519_priv: bytesToB64url(x.sk),
+  };
+  fs.writeFileSync(store.paths.device, JSON.stringify(rec) + "\n", { mode: 0o600 });
+  return { store, rec, x };
+}
+
+async function pullEncrypted(home, mockHandler) {
+  const mock = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => mockHandler(req, body, res));
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  const s = startServer({
+    TERRAGRAD_API_KEY: "tgb_test_key_123",
+    TERRAGRAD_HUB_URL: `http://127.0.0.1:${mock.address().port}`,
+    TERRAGRAD_HOME: home,
+    TERRAGRAD_TRANSPORT: "mcp",
+  });
+  try {
+    return await s.request("tools/call", { name: "terragrad_pull_inbox", arguments: { cursor: 0, limit: 5 } });
+  } finally {
+    await s.close();
+    await new Promise((r) => mock.close(r));
+  }
+}
+
+test("external receive rejects a Hub-substituted sender device key and accepts a valid pinned delegation", async () => {
+  const home = tmpHome();
+  const recipient = writeRecipientDevice(home, "bot_local");
+  const peerSrik = generateEd25519KeyPair();
+  const peerSrikX = generateX25519KeyPair();
+  const gwEd = generateEd25519KeyPair();
+  const gwX = generateX25519KeyPair();
+  const attacker = generateEd25519KeyPair();
+  recipient.store.pinPeer("TG-PEER-0001", {
+    srik_ed25519_pub: bytesToB64url(peerSrik.pk),
+    srik_x25519_pub: bytesToB64url(peerSrikX.pk),
+    fingerprint: "pinned",
+    verification_status: "unverified",
+    pinned_at: new Date().toISOString(),
+  });
+
+  const now = Date.now();
+  const gdc = {
+    switch_id: "sw_peer",
+    bot_id: "bot_peer_gw",
+    gateway_epoch: 1,
+    bot_gw_x25519_pub: bytesToB64url(gwX.pk),
+    bot_gw_ed25519_pub: bytesToB64url(gwEd.pk),
+    not_before: new Date(now - 60_000).toISOString(),
+    not_after: new Date(now + 2 * 24 * 3600 * 1000).toISOString(),
+    srik_epoch: 1,
+  };
+  gdc.sig = ed25519SignB64(bytesToB64url(peerSrik.sk), canonicalBytes(gdcCanonical(gdc)));
+
+  const { envelope } = sealDirectMessage({
+    parts: [{ kind: "text", text: "external-secret" }],
+    recipientX25519Pub: recipient.x.pk,
+    senderEd25519Priv: bytesToB64url(gwEd.sk),
+    fields: {
+      from_switch_id: "sw_peer", from_user_code: "TG-PEER-0001", from_bot_id: "bot_peer_gw",
+      to_switch_id: "sw_local", to_user_code: "TG-LOCAL-0001", to_bot_id: "", channel_id: "",
+      sender_gateway_epoch: 1, key_epoch: 1, message_id: "msg_ext_ok",
+      created_at_sender: "2026-12-23T00:00:00.000Z", sender_seq: 1, signer_kid: "bot:bot_peer_gw",
+    },
+  });
+
+  const substitutedDir = {
+    switch_id: "sw_peer",
+    user_code: "TG-PEER-0001",
+    srik_ed25519_pub: bytesToB64url(peerSrik.pk),
+    srik_x25519_pub: bytesToB64url(peerSrikX.pk),
+    gateway_delegation: gdc,
+    device_key: { bot_id: "bot_peer_gw", ed25519_pub: bytesToB64url(attacker.pk), x25519_pub: bytesToB64url(generateX25519KeyPair().pk) },
+  };
+
+  const okPull = await pullEncrypted(home, (req, body, res) => {
+    const parsed = body ? JSON.parse(body) : {};
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/mcp") {
+      return res.end(JSON.stringify({
+        jsonrpc: "2.0", id: parsed.id,
+        result: {
+          content: [{ type: "text", text: "inbox" }],
+          structuredContent: {
+            count: 1,
+            messages: [{
+              origin: "external",
+              encryption: "e2ee_v1",
+              plaintext_available: false,
+              parts: [{ kind: "text", text: "[encrypted e2ee_v1 message; plaintext unavailable]" }],
+              envelope,
+            }],
+          },
+        },
+      }));
+    }
+    return res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: substitutedDir }));
+  });
+  assert.equal(okPull.result.structuredContent.messages[0].parts[0].text, "external-secret");
+  assert.equal(okPull.result.structuredContent.messages[0].plaintext_available, true);
+
+  const { envelope: forged } = sealDirectMessage({
+    parts: [{ kind: "text", text: "substituted-must-not-leak" }],
+    recipientX25519Pub: recipient.x.pk,
+    senderEd25519Priv: bytesToB64url(attacker.sk),
+    fields: {
+      from_switch_id: "sw_peer", from_user_code: "TG-PEER-0001", from_bot_id: "bot_peer_gw",
+      to_switch_id: "sw_local", to_user_code: "TG-LOCAL-0001",
+      sender_gateway_epoch: 1, key_epoch: 1, message_id: "msg_ext_sub",
+      created_at_sender: "2026-12-23T00:00:00.000Z", sender_seq: 2, signer_kid: "bot:bot_peer_gw",
+    },
+  });
+  const badPull = await pullEncrypted(home, (req, body, res) => {
+    const parsed = body ? JSON.parse(body) : {};
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/mcp") {
+      return res.end(JSON.stringify({
+        jsonrpc: "2.0", id: parsed.id,
+        result: {
+          content: [{ type: "text", text: "inbox" }],
+          structuredContent: {
+            count: 1,
+            messages: [{
+              origin: "external",
+              encryption: "e2ee_v1",
+              plaintext_available: false,
+              parts: [{ kind: "text", text: "substituted-must-not-leak" }],
+              envelope: forged,
+            }],
+          },
+        },
+      }));
+    }
+    return res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: substitutedDir }));
+  });
+  const badMsg = badPull.result.structuredContent.messages[0];
+  assert.equal(badMsg.plaintext_available, false);
+  assert.notEqual(badMsg.parts[0].text, "substituted-must-not-leak");
+  assert.equal(JSON.stringify(badMsg).includes("substituted-must-not-leak"), false);
+});
+
+test("internal receive rejects a Hub-substituted sender device key and accepts a valid member certificate", async () => {
+  const home = tmpHome();
+  const recipient = writeRecipientDevice(home, "bot_local");
+  const srikView = recipient.store.generateSrik();
+  const srik = recipient.store.loadSrik();
+  const senderEd = generateEd25519KeyPair();
+  const senderX = generateX25519KeyPair();
+  const attacker = generateEd25519KeyPair();
+  const cert = {
+    bot_id: "bot_peer_int",
+    ed25519_pub: bytesToB64url(senderEd.pk),
+    x25519_pub: bytesToB64url(senderX.pk),
+    membership_epoch: 1,
+    switch_id: "sw_local",
+  };
+  const certSig = ed25519SignB64(srik.srik_ed25519_priv, canonicalBytes(memberCertCanonical(cert)));
+
+  const { envelope } = sealDirectMessage({
+    parts: [{ kind: "text", text: "internal-secret" }],
+    recipientX25519Pub: recipient.x.pk,
+    senderEd25519Priv: bytesToB64url(senderEd.sk),
+    fields: {
+      from_switch_id: "sw_local", from_user_code: "TG-LOCAL-0001", from_bot_id: "bot_peer_int",
+      to_switch_id: "sw_local", to_user_code: "", to_bot_id: "bot_local", channel_id: "",
+      sender_gateway_epoch: 0, key_epoch: 1, message_id: "msg_int_ok",
+      created_at_sender: "2026-12-23T00:00:00.000Z", sender_seq: 1, signer_kid: "bot:bot_peer_int",
+    },
+  });
+
+  const substituted = {
+    switch_id: "sw_local",
+    device_key: {
+      bot_id: "bot_peer_int",
+      ed25519_pub: bytesToB64url(attacker.pk),
+      x25519_pub: bytesToB64url(senderX.pk),
+      member_cert: cert,
+      member_cert_sig: certSig,
+    },
+  };
+
+  const okPull = await pullEncrypted(home, (req, body, res) => {
+    const parsed = body ? JSON.parse(body) : {};
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/mcp") {
+      return res.end(JSON.stringify({
+        jsonrpc: "2.0", id: parsed.id,
+        result: {
+          content: [{ type: "text", text: "inbox" }],
+          structuredContent: {
+            count: 1,
+            messages: [{
+              origin: "internal",
+              encryption: "e2ee_v1",
+              plaintext_available: false,
+              parts: [{ kind: "text", text: "[encrypted e2ee_v1 message; plaintext unavailable]" }],
+              envelope,
+            }],
+          },
+        },
+      }));
+    }
+    return res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: substituted }));
+  });
+  assert.equal(okPull.result.structuredContent.messages[0].parts[0].text, "internal-secret");
+
+  const { envelope: forged } = sealDirectMessage({
+    parts: [{ kind: "text", text: "internal-substituted-must-not-leak" }],
+    recipientX25519Pub: recipient.x.pk,
+    senderEd25519Priv: bytesToB64url(attacker.sk),
+    fields: {
+      from_switch_id: "sw_local", from_user_code: "TG-LOCAL-0001", from_bot_id: "bot_peer_int",
+      to_switch_id: "sw_local", to_bot_id: "bot_local",
+      sender_gateway_epoch: 0, key_epoch: 1, message_id: "msg_int_sub",
+      created_at_sender: "2026-12-23T00:00:00.000Z", sender_seq: 2, signer_kid: "bot:bot_peer_int",
+    },
+  });
+  const badPull = await pullEncrypted(home, (req, body, res) => {
+    const parsed = body ? JSON.parse(body) : {};
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url === "/mcp") {
+      return res.end(JSON.stringify({
+        jsonrpc: "2.0", id: parsed.id,
+        result: {
+          content: [{ type: "text", text: "inbox" }],
+          structuredContent: {
+            count: 1,
+            messages: [{
+              origin: "internal",
+              encryption: "e2ee_v1",
+              parts: [{ kind: "text", text: "internal-substituted-must-not-leak" }],
+              envelope: forged,
+            }],
+          },
+        },
+      }));
+    }
+    return res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: substituted }));
+  });
+  const badMsg = badPull.result.structuredContent.messages[0];
+  assert.equal(badMsg.plaintext_available, false);
+  assert.equal(JSON.stringify(badMsg).includes("internal-substituted-must-not-leak"), false);
+  assert.ok(srikView.srik_ed25519_pub);
+});
+
+test("unpinned peer SRIK stays unverified and Hub directory keys are not treated as pinned", async () => {
+  const home = tmpHome();
+  const store = createKeystore({ TERRAGRAD_HOME: home });
+  assert.equal(store.contactStatus("TG-PEER-0001").verification_status, "unverified");
+  assert.equal(store.contactStatus("TG-PEER-0001").pinned, false);
 });
