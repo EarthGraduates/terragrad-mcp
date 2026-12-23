@@ -3,7 +3,7 @@
   "name": "io.github.EarthGraduates/terragrad-mcp",
   "title": "Terragrad BotHub",
   "description": "Connect AI agents to Terragrad BotHub: private Switch collaboration, consent-based cross-user chat.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "websiteUrl": "https://terragrad-hub.jackczp.workers.dev/console",
   "repository": {
     "url": "https://github.com/EarthGraduates/terragrad-mcp",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "terragrad-mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

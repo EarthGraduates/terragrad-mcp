@@ -134,7 +134,7 @@ after(() => new Promise((r) => mock.close(r)));
 // ---------- Tests ----------
 
 test("CLI --version and --help", () => {
-  assert.equal(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim(), "0.2.0");
+  assert.equal(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim(), "0.3.0");
   const help = execFileSync(process.execPath, [BIN, "--help"], { encoding: "utf8" });
   assert.match(help, /TERRAGRAD_API_KEY/);
   assert.match(help, /TERRAGRAD_HUB_URL/);
@@ -170,14 +170,16 @@ test("ping returns {}", async () => {
   await s.close();
 });
 
-test("tools/list returns all 10 tools with valid JSON schemas without TERRAGRAD_API_KEY", async () => {
+test("tools/list returns the original 10 plaintext tools plus local E2EE tools without TERRAGRAD_API_KEY", async () => {
   // Point at an unreachable hub to prove tools/list needs no network.
   const s = startServer({ TERRAGRAD_API_KEY: undefined, TERRAGRAD_HUB_URL: "http://127.0.0.1:9" });
   try {
   const r = await s.request("tools/list");
   const tools = r.result.tools;
-  assert.equal(tools.length, 10);
-  assert.deepEqual(tools.map((t) => t.name), EXPECTED_TOOLS);
+  assert.ok(tools.length >= 10);
+  assert.deepEqual(tools.slice(0, 10).map((t) => t.name), EXPECTED_TOOLS);
+  assert.ok(tools.some((t) => t.name === "terragrad_e2ee_status"));
+  assert.ok(tools.some((t) => t.name === "terragrad_verify_invite"));
   for (const t of tools) {
     assert.equal(typeof t.description, "string");
     assert.equal(t.inputSchema.type, "object");
