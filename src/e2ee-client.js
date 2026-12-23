@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { createKeystore } from "./keystore.js";
 import { E2eeError, e2eeErrorResult } from "./errors.js";
 import { parseInviteFragment, srikFingerprint, safetyNumber } from "./invite.js";
-import { verifyGatewayDelegation, verifyMemberCertificate } from "./delegation.js";
+import { verifyGatewayDelegation, verifyMemberCertificate, verifyChannelAdminSignature } from "./delegation.js";
 import {
   sealDirectMessage, sealChannelMessage, openDirectMessage, openChannelMessage,
   verifyDisclosedMessage, senderChainHash, wrapChannelKey, unwrapChannelKey, placeholderParts,
@@ -24,6 +24,7 @@ const LOCAL_TOOLS = new Set([
   "terragrad_srik_restore",
   "terragrad_srik_confirm_status",
   "terragrad_keys_publish",
+  "terragrad_member_cert_publish",
   "terragrad_verify_invite",
   "terragrad_set_require_e2ee",
   "terragrad_verify_franking",
@@ -250,18 +251,32 @@ export function createE2eeRuntime(env, hub) {
     };
   }
 
-  async function recipientForInternal(toBotId) {
-    const dir = await lookupPeerDirectory({ bot_id: toBotId });
-    const device = dir.device_key;
-    if (!device || !device.x25519_pub) {
-      throw new E2eeError("PEER_KEY_MISMATCH", "recipient device X25519 key is not published");
+  function requireLocalSrik() {
+    const srik = store.loadSrik();
+    if (!srik || !srik.srik_ed25519_pub) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "local SRIK is required to verify member certificates");
     }
+    return srik;
+  }
+
+  async function certifiedMember(botId) {
+    const srik = requireLocalSrik();
+    const dir = await lookupPeerDirectory({ bot_id: botId });
+    const cert = verifyMemberCertificate(dir.device_key, srik.srik_ed25519_pub);
+    if (cert.bot_id !== botId) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "member certificate bot_id does not match the target bot");
+    }
+    return { dir, cert };
+  }
+
+  async function recipientForInternal(toBotId) {
+    const { dir, cert } = await certifiedMember(toBotId);
     return {
       dir,
-      recipientX25519Pub: device.x25519_pub,
-      key_epoch: Number(device.membership_epoch || dir.srik_epoch || 1),
+      recipientX25519Pub: cert.x25519_pub,
+      key_epoch: Number(cert.membership_epoch || dir.srik_epoch || 1),
       to_switch_id: dir.switch_id,
-      sender_pub: device.ed25519_pub,
+      sender_pub: cert.ed25519_pub,
     };
   }
 
@@ -516,6 +531,38 @@ export function createE2eeRuntime(env, hub) {
     return textResult(next, Boolean(result.isError));
   }
 
+  async function verifyFetchedChannelKey(got, recipientBotId) {
+    if (!got || !got.admin_sig || !got.distribution) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "channel key distribution or administrator signature is missing");
+    }
+    const adminKid = String(got.admin_kid || got.distribution.admin_kid || "");
+    let adminPub;
+    if (adminKid.startsWith("srik:")) {
+      adminPub = requireLocalSrik().srik_ed25519_pub;
+    } else if (adminKid.startsWith("bot:")) {
+      const adminBotId = adminKid.slice(4);
+      const { cert } = await certifiedMember(adminBotId);
+      adminPub = cert.ed25519_pub;
+    } else {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "channel key administrator kid is missing or invalid");
+    }
+    const rec = verifyChannelAdminSignature(adminPub, got.admin_sig, {
+      ...got.distribution,
+      admin_kid: adminKid,
+    });
+    if (Number(rec.epoch) !== Number(got.epoch) || rec.channel_id !== String(got.channel_id || rec.channel_id)) {
+      throw new E2eeError("KEY_ROTATION_REQUIRED", "signed channel distribution does not match the returned epoch");
+    }
+    const listed = rec.envelopes.find((item) => item.recipient_bot_id === recipientBotId);
+    if (!listed) {
+      throw new E2eeError("KEY_ROTATION_REQUIRED", "signed distribution has no wrap for this recipient");
+    }
+    if (listed.enc !== got.enc || listed.wrapped_ck !== got.wrapped_ck) {
+      throw new E2eeError("KEY_ROTATION_REQUIRED", "returned CK_e wrap does not match the signed distribution");
+    }
+    return rec;
+  }
+
   async function ensureChannelKey(channelId, epochWanted) {
     const device = store.loadDevice() || store.ensureDevice((await loadIdentity()).bot_id);
     try {
@@ -523,6 +570,7 @@ export function createE2eeRuntime(env, hub) {
       if (epochWanted && Number(got.epoch) !== Number(epochWanted) && store.getChannelKey(channelId, epochWanted)) {
         return;
       }
+      await verifyFetchedChannelKey(got, device.bot_id);
       const ck = unwrapChannelKey(device.x25519_priv, got.enc, got.wrapped_ck, {
         channel_id: channelId,
         epoch: got.epoch,
@@ -538,8 +586,8 @@ export function createE2eeRuntime(env, hub) {
           if (cur) store.markChannelFrozen(channelId, cur);
         }
       }
+      if (e instanceof E2eeError) throw e;
       if (epochWanted && store.getChannelKey(channelId, epochWanted)) return;
-      if (!epochWanted && store.currentChannelEpoch(channelId)) return;
       throw e instanceof E2eeError ? e : new E2eeError("KEY_ROTATION_REQUIRED", "unable to fetch current CK_e");
     }
   }
@@ -588,10 +636,8 @@ export function createE2eeRuntime(env, hub) {
     const ck = randomBytes(32);
     const envelopes = [];
     for (const botId of members) {
-      const dir = await lookupPeerDirectory({ bot_id: botId });
-      const pub = dir.device_key?.x25519_pub;
-      if (!pub) throw new E2eeError("PEER_KEY_MISMATCH", "member device key missing: " + botId);
-      const wrap = wrapChannelKey(pub, ck, { channel_id: channelId, epoch: nextEpoch, recipient_bot_id: botId });
+      const { cert } = await certifiedMember(botId);
+      const wrap = wrapChannelKey(cert.x25519_pub, ck, { channel_id: channelId, epoch: nextEpoch, recipient_bot_id: botId });
       envelopes.push({ recipient_bot_id: botId, enc: wrap.enc, wrapped_ck: wrap.wrapped_ck });
     }
     envelopes.sort((a, b) => (a.recipient_bot_id < b.recipient_bot_id ? -1 : 1));
@@ -642,22 +688,43 @@ export function createE2eeRuntime(env, hub) {
     return result;
   }
 
-  async function publishMemberCert(botId) {
+  async function publishMemberCert(args = {}) {
     const id = await loadIdentity();
     await refreshSrikPublication();
     const srik = store.loadSrik();
     if (!srik || srik.publication?.status !== "confirmed") {
       throw new E2eeError("E2EE_SIGNATURE_INVALID", "SRIK public keys must be confirmed before member certificates");
     }
-    const dir = await lookupPeerDirectory({ bot_id: botId || id.bot_id });
-    const device = dir.device_key;
-    if (!device) throw new E2eeError("E2EE_SIGNATURE_INVALID", "device keys must be published first");
+    const targetBotId = String(args.bot_id || id.bot_id);
+    let ed25519Pub;
+    let x25519Pub;
+    let membershipEpoch = Number(args.membership_epoch || 1);
+    if (targetBotId === id.bot_id) {
+      const local = store.loadDevice() || store.ensureDevice(id.bot_id);
+      const dir = await lookupPeerDirectory({ bot_id: id.bot_id });
+      if (dir.device_key && (dir.device_key.ed25519_pub !== local.ed25519_pub || dir.device_key.x25519_pub !== local.x25519_pub)) {
+        throw new E2eeError("PEER_KEY_MISMATCH", "Hub directory device keys differ from the local device keys; refusing to certify substituted keys");
+      }
+      ed25519Pub = local.ed25519_pub;
+      x25519Pub = local.x25519_pub;
+    } else {
+      if (!args.ed25519_pub || !args.x25519_pub) {
+        throw new E2eeError("E2EE_SIGNATURE_INVALID", "certifying another bot requires the caller to supply ed25519_pub and x25519_pub");
+      }
+      const dir = await lookupPeerDirectory({ bot_id: targetBotId });
+      if (dir.device_key && (dir.device_key.ed25519_pub !== args.ed25519_pub || dir.device_key.x25519_pub !== args.x25519_pub)) {
+        throw new E2eeError("PEER_KEY_MISMATCH", "supplied device keys differ from the Hub directory; refusing to certify");
+      }
+      ed25519Pub = args.ed25519_pub;
+      x25519Pub = args.x25519_pub;
+      membershipEpoch = Number(args.membership_epoch || dir.device_key?.membership_epoch || 1);
+    }
     const rec = {
-      bot_id: device.bot_id,
-      ed25519_pub: device.ed25519_pub,
-      membership_epoch: Number(device.membership_epoch || 1),
+      bot_id: targetBotId,
+      ed25519_pub: ed25519Pub,
+      membership_epoch: membershipEpoch,
       switch_id: id.switch_id,
-      x25519_pub: device.x25519_pub,
+      x25519_pub: x25519Pub,
     };
     const sig = ed25519SignB64(srik.srik_ed25519_priv, canonicalBytes(memberCertCanonical(rec)));
     return rpc("keys/member_cert_publish", { ...rec, sig });
@@ -725,7 +792,10 @@ export function createE2eeRuntime(env, hub) {
       case "terragrad_keys_publish": {
         const device = await publishDeviceKeys();
         let member = null;
-        try { member = await publishMemberCert(device.bot_id); } catch { member = null; }
+        try { member = await publishMemberCert({ bot_id: device.bot_id }); } catch (e) {
+          if (e instanceof E2eeError && e.codeName === "PEER_KEY_MISMATCH") throw e;
+          member = null;
+        }
         return textResult({
           ok: true,
           kid: "bot:" + device.bot_id,
@@ -734,6 +804,8 @@ export function createE2eeRuntime(env, hub) {
           member_cert: member,
         });
       }
+      case "terragrad_member_cert_publish":
+        return textResult(await publishMemberCert(args));
       case "terragrad_verify_invite":
         return textResult(verifyInviteLocal(args.invite, args.peer_user_code));
       case "terragrad_set_require_e2ee":

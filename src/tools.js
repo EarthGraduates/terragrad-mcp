@@ -389,6 +389,21 @@ export const TOOLS = [
     "annotations": { "readOnlyHint": false, "openWorldHint": true }
   },
   {
+    "name": "terragrad_member_cert_publish",
+    "description": "Sign a member certificate with the local confirmed SRIK. Self-certification uses local device keys and refuses if Hub directory keys differ. Certifying another bot requires the caller to supply ed25519_pub and x25519_pub.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": { "type": "string" },
+        "ed25519_pub": { "type": "string" },
+        "x25519_pub": { "type": "string" },
+        "membership_epoch": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
     "name": "terragrad_verify_invite",
     "description": "Parse a local invite fragment, pin the peer SRIK from the k= suffix, and mark the contact verified locally. Contacts that have not completed verify-invite or Safety Number checks are unverified.",
     "inputSchema": {

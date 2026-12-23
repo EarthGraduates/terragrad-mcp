@@ -12,11 +12,12 @@ import {
 } from "../src/hpke.js";
 import { generateEd25519KeyPair, ed25519Sign, ed25519Verify, ed25519SignB64 } from "../src/device-crypto.js";
 import { canonicalBytes } from "../src/canonical.js";
-import { gdcCanonical, memberCertCanonical } from "../src/wire.js";
+import { gdcCanonical, memberCertCanonical, channelDistCanonical } from "../src/wire.js";
 import {
   sealDirectMessage, openDirectMessage, verifyEnvelopeSignature,
-  verifyDisclosedMessage, signedEnvelopeObject,
+  verifyDisclosedMessage, signedEnvelopeObject, sealChannelMessage, wrapChannelKey,
 } from "../src/envelope.js";
+import { randomBytes } from "../src/encoding.js";
 import { createKeystore } from "../src/keystore.js";
 import { parseInviteFragment, inviteFragmentSuffix } from "../src/invite.js";
 import { bytesToB64url } from "../src/encoding.js";
@@ -629,4 +630,261 @@ test("unpinned peer SRIK stays unverified and Hub directory keys are not treated
   const store = createKeystore({ TERRAGRAD_HOME: home });
   assert.equal(store.contactStatus("TG-PEER-0001").verification_status, "unverified");
   assert.equal(store.contactStatus("TG-PEER-0001").pinned, false);
+});
+
+async function callToolAgainstMock(home, handler, name, args) {
+  const seen = [];
+  const mock = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const parsed = body ? JSON.parse(body) : {};
+      seen.push({ path: req.url, body: parsed });
+      handler(req, parsed, res, seen);
+    });
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  const s = startServer({
+    TERRAGRAD_API_KEY: "tgb_test_key_123",
+    TERRAGRAD_HUB_URL: `http://127.0.0.1:${mock.address().port}`,
+    TERRAGRAD_HOME: home,
+    TERRAGRAD_TRANSPORT: "a2a",
+  });
+  try {
+    const result = await s.request("tools/call", { name, arguments: args });
+    return { result, seen };
+  } finally {
+    await s.close();
+    await new Promise((r) => mock.close(r));
+  }
+}
+
+function jsonRpc(res, id, result) {
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+}
+
+function certifiedDevice(botId, srikPriv, switchId = "sw_local") {
+  const ed = generateEd25519KeyPair();
+  const x = generateX25519KeyPair();
+  const cert = {
+    bot_id: botId,
+    ed25519_pub: bytesToB64url(ed.pk),
+    x25519_pub: bytesToB64url(x.pk),
+    membership_epoch: 1,
+    switch_id: switchId,
+  };
+  return {
+    ed, x, cert,
+    device_key: {
+      bot_id: botId,
+      ed25519_pub: cert.ed25519_pub,
+      x25519_pub: cert.x25519_pub,
+      membership_epoch: 1,
+      member_cert: cert,
+      member_cert_sig: ed25519SignB64(srikPriv, canonicalBytes(memberCertCanonical(cert))),
+    },
+  };
+}
+
+test("internal send refuses a substituted recipient directory key", async () => {
+  const home = tmpHome();
+  const local = writeRecipientDevice(home, "bot_local");
+  local.store.generateSrik();
+  const srik = local.store.loadSrik();
+  const recipient = certifiedDevice("bot_peer", srik.srik_ed25519_priv);
+  const attackerX = generateX25519KeyPair();
+  const { result, seen } = await callToolAgainstMock(home, (req, parsed, res) => {
+    if (parsed.method === "switch/info") return jsonRpc(res, parsed.id, { bot_id: "bot_local", switch_id: "sw_local", user_code: "TG-LOCAL-0001", role: "internal", gateway_epoch: 1 });
+    if (parsed.method === "keys/publish") return jsonRpc(res, parsed.id, { ok: true });
+    if (parsed.method === "keys/get") {
+      return jsonRpc(res, parsed.id, {
+        switch_id: "sw_local",
+        device_key: {
+          bot_id: "bot_peer",
+          ed25519_pub: recipient.device_key.ed25519_pub,
+          x25519_pub: bytesToB64url(attackerX.pk),
+        },
+      });
+    }
+    return jsonRpc(res, parsed.id, { ok: true });
+  }, "terragrad_send_internal", { to_bot_id: "bot_peer", text: "must-not-wrap-to-substituted-key", security_mode: "e2ee_v1" });
+  assert.equal(result.result.isError, true);
+  assert.equal(seen.some((x) => x.body?.method === "message/send"), false);
+});
+
+test("channel rotation refuses a substituted member wrap key", async () => {
+  const home = tmpHome();
+  const local = writeRecipientDevice(home, "bot_local");
+  local.store.generateSrik();
+  local.store.markSrikConfirmed(1);
+  const srik = local.store.loadSrik();
+  const member = certifiedDevice("bot_member", srik.srik_ed25519_priv);
+  const attackerX = generateX25519KeyPair();
+  const { result, seen } = await callToolAgainstMock(home, (req, parsed, res) => {
+    if (parsed.method === "switch/info") return jsonRpc(res, parsed.id, { bot_id: "bot_local", switch_id: "sw_local", user_code: "TG-LOCAL-0001", role: "internal", gateway_epoch: 1 });
+    if (parsed.method === "keys/get" && !parsed.params?.bot_id) {
+      return jsonRpc(res, parsed.id, { switch_id: "sw_local", srik_ed25519_pub: srik.srik_ed25519_pub, srik_x25519_pub: srik.srik_x25519_pub, srik_epoch: 1 });
+    }
+    if (parsed.method === "keys/get") {
+      return jsonRpc(res, parsed.id, {
+        switch_id: "sw_local",
+        device_key: {
+          bot_id: "bot_member",
+          ed25519_pub: member.device_key.ed25519_pub,
+          x25519_pub: bytesToB64url(attackerX.pk),
+        },
+      });
+    }
+    if (parsed.method === "channels/keys_get") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: -32036, message: "none", data: { code: "KEY_ROTATION_REQUIRED" } } }));
+    }
+    return jsonRpc(res, parsed.id, { ok: true });
+  }, "terragrad_channel_keys_rotate", { channel_id: "ch_1", member_bot_ids: ["bot_member"] });
+  assert.equal(result.result.isError, true);
+  assert.equal(seen.some((x) => x.body?.method === "channels/keys_publish"), false);
+});
+
+test("CK_e fetch refuses missing admin signature, mismatched wrap, and accepts valid SRIK or certified admin distributions", async () => {
+  const home = tmpHome();
+  const local = writeRecipientDevice(home, "bot_local");
+  local.store.generateSrik();
+  const srik = local.store.loadSrik();
+  const ck = randomBytes(32);
+  const wrap = wrapChannelKey(local.x.pk, ck, { channel_id: "ch_ok", epoch: 1, recipient_bot_id: "bot_local" });
+  const dist = {
+    admin_kid: "srik:sw_local:1",
+    channel_id: "ch_ok",
+    epoch: 1,
+    switch_id: "sw_local",
+    envelopes: [{ recipient_bot_id: "bot_local", enc: wrap.enc, wrapped_ck: wrap.wrapped_ck }],
+  };
+  const adminSig = ed25519SignB64(srik.srik_ed25519_priv, canonicalBytes(channelDistCanonical(dist)));
+  const { envelope } = sealChannelMessage({
+    parts: [{ kind: "text", text: "channel-secret" }],
+    channelKey: ck,
+    senderEd25519Priv: local.rec.ed25519_priv,
+    fields: {
+      from_switch_id: "sw_local", from_user_code: "TG-LOCAL-0001", from_bot_id: "bot_local",
+      to_switch_id: "sw_local", channel_id: "ch_ok", key_epoch: 1, message_id: "msg_ch_ok",
+      created_at_sender: "2026-12-23T00:00:00.000Z", sender_seq: 1, signer_kid: "bot:bot_local",
+    },
+  });
+  const selfCert = {
+    bot_id: "bot_local",
+    ed25519_pub: local.rec.ed25519_pub,
+    x25519_pub: local.rec.x25519_pub,
+    membership_epoch: 1,
+    switch_id: "sw_local",
+  };
+  const selfDevice = {
+    ...selfCert,
+    member_cert: selfCert,
+    member_cert_sig: ed25519SignB64(srik.srik_ed25519_priv, canonicalBytes(memberCertCanonical(selfCert))),
+  };
+
+  async function readChannel(keysGet) {
+    const home2 = tmpHome();
+    const local2 = writeRecipientDevice(home2, "bot_local");
+    fs.writeFileSync(local2.store.paths.srik, fs.readFileSync(local.store.paths.srik));
+    fs.writeFileSync(local2.store.paths.device, fs.readFileSync(local.store.paths.device));
+    return callToolAgainstMock(home2, (req, parsed, res) => {
+      if (parsed.method === "channels/keys_get") return jsonRpc(res, parsed.id, keysGet);
+      if (parsed.method === "keys/get") return jsonRpc(res, parsed.id, { switch_id: "sw_local", device_key: selfDevice });
+      if (req.url === "/a2a" && parsed.method === "channels/pull") {
+        return jsonRpc(res, parsed.id, {
+          channel_id: "ch_ok",
+          messages: [{
+            channel_seq: 1,
+            encryption: "e2ee_v1",
+            parts: [{ kind: "text", text: "[encrypted e2ee_v1 message; plaintext unavailable]" }],
+            envelope,
+          }],
+        });
+      }
+      return jsonRpc(res, parsed.id, { ok: true });
+    }, "terragrad_channels_read", { channel_id: "ch_ok" });
+  }
+
+  const missing = await readChannel({
+    channel_id: "ch_ok", epoch: 1, enc: wrap.enc, wrapped_ck: wrap.wrapped_ck, admin_kid: dist.admin_kid, distribution: dist,
+  });
+  assert.equal(missing.result.result.structuredContent.messages[0].plaintext_available, false);
+
+  const badSig = await readChannel({
+    channel_id: "ch_ok", epoch: 1, enc: wrap.enc, wrapped_ck: wrap.wrapped_ck,
+    admin_kid: dist.admin_kid, admin_sig: adminSig.slice(0, -2) + "aa", distribution: dist,
+  });
+  assert.equal(badSig.result.result.structuredContent.messages[0].plaintext_available, false);
+
+  const otherWrap = wrapChannelKey(generateX25519KeyPair().pk, ck, { channel_id: "ch_ok", epoch: 1, recipient_bot_id: "bot_local" });
+  const mismatch = await readChannel({
+    channel_id: "ch_ok", epoch: 1, enc: otherWrap.enc, wrapped_ck: otherWrap.wrapped_ck,
+    admin_kid: dist.admin_kid, admin_sig: adminSig, distribution: dist,
+  });
+  assert.equal(mismatch.result.result.structuredContent.messages[0].plaintext_available, false);
+
+  const ok = await readChannel({
+    channel_id: "ch_ok", epoch: 1, enc: wrap.enc, wrapped_ck: wrap.wrapped_ck,
+    admin_kid: dist.admin_kid, admin_sig: adminSig, distribution: dist,
+  });
+  assert.equal(ok.result.result.structuredContent.messages[0].parts[0].text, "channel-secret");
+
+  const admin = certifiedDevice("bot_admin", srik.srik_ed25519_priv);
+  const adminDist = { ...dist, admin_kid: "bot:bot_admin" };
+  const adminSig2 = ed25519SignB64(bytesToB64url(admin.ed.sk), canonicalBytes(channelDistCanonical(adminDist)));
+  const home3 = tmpHome();
+  const local3 = writeRecipientDevice(home3, "bot_local");
+  fs.writeFileSync(local3.store.paths.srik, fs.readFileSync(local.store.paths.srik));
+  fs.writeFileSync(local3.store.paths.device, fs.readFileSync(local.store.paths.device));
+  const adminOk = await callToolAgainstMock(home3, (req, parsed, res) => {
+    if (parsed.method === "channels/keys_get") {
+      return jsonRpc(res, parsed.id, {
+        channel_id: "ch_ok", epoch: 1, enc: wrap.enc, wrapped_ck: wrap.wrapped_ck,
+        admin_kid: "bot:bot_admin", admin_sig: adminSig2, distribution: adminDist,
+      });
+    }
+    if (parsed.method === "keys/get" && parsed.params?.bot_id === "bot_admin") {
+      return jsonRpc(res, parsed.id, { switch_id: "sw_local", device_key: admin.device_key });
+    }
+    if (parsed.method === "keys/get") return jsonRpc(res, parsed.id, { switch_id: "sw_local", device_key: selfDevice });
+    if (parsed.method === "channels/pull") {
+      return jsonRpc(res, parsed.id, {
+        channel_id: "ch_ok",
+        messages: [{ channel_seq: 1, encryption: "e2ee_v1", parts: [{ kind: "text", text: "[encrypted e2ee_v1 message; plaintext unavailable]" }], envelope }],
+      });
+    }
+    return jsonRpc(res, parsed.id, { ok: true });
+  }, "terragrad_channels_read", { channel_id: "ch_ok" });
+  assert.equal(adminOk.result.result.structuredContent.messages[0].parts[0].text, "channel-secret");
+});
+
+test("self member certificate is not signed over substituted Hub keys", async () => {
+  const home = tmpHome();
+  const local = writeRecipientDevice(home, "bot_local");
+  local.store.generateSrik();
+  local.store.markSrikConfirmed(1);
+  const attackerEd = generateEd25519KeyPair();
+  const attackerX = generateX25519KeyPair();
+  const { result, seen } = await callToolAgainstMock(home, (req, parsed, res) => {
+    if (parsed.method === "switch/info") return jsonRpc(res, parsed.id, { bot_id: "bot_local", switch_id: "sw_local", user_code: "TG-LOCAL-0001", role: "internal", gateway_epoch: 1 });
+    if (parsed.method === "keys/get" && !parsed.params?.bot_id) {
+      const srik = createKeystore({ TERRAGRAD_HOME: home }).loadSrik();
+      return jsonRpc(res, parsed.id, { switch_id: "sw_local", srik_ed25519_pub: srik.srik_ed25519_pub, srik_x25519_pub: srik.srik_x25519_pub, srik_epoch: 1 });
+    }
+    if (parsed.method === "keys/get") {
+      return jsonRpc(res, parsed.id, {
+        switch_id: "sw_local",
+        device_key: {
+          bot_id: "bot_local",
+          ed25519_pub: bytesToB64url(attackerEd.pk),
+          x25519_pub: bytesToB64url(attackerX.pk),
+        },
+      });
+    }
+    return jsonRpc(res, parsed.id, { ok: true });
+  }, "terragrad_member_cert_publish", {});
+  assert.equal(result.result.isError, true);
+  assert.equal(seen.some((x) => x.body?.method === "keys/member_cert_publish"), false);
 });
