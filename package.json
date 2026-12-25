@@ -1,6 +1,6 @@
 {
   "name": "terragrad-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Official MCP server for Terragrad BotHub (Switch Edition): private Switch collaboration and consent-based cross-user 1-to-1 Bot messaging.",
   "type": "module",
   "bin": {

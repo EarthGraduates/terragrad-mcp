@@ -102,6 +102,11 @@ export const TOOLS = [
         "no_reply": {
           "type": "boolean",
           "description": "Mark as an automated message that must not be auto-replied to."
+        },
+        "security_mode": {
+          "type": "string",
+          "enum": ["plaintext_tls", "e2ee_v1"],
+          "description": "Optional. e2ee_v1 encrypts locally. Default remains plaintext_tls unless local require_e2ee is on."
         }
       },
       "required": [
@@ -136,6 +141,11 @@ export const TOOLS = [
         },
         "no_reply": {
           "type": "boolean"
+        },
+        "security_mode": {
+          "type": "string",
+          "enum": ["plaintext_tls", "e2ee_v1"],
+          "description": "Optional. e2ee_v1 encrypts locally. When local require_e2ee is on, plaintext is refused and Remote MCP is not used."
         }
       },
       "required": [
@@ -256,6 +266,11 @@ export const TOOLS = [
         },
         "no_reply": {
           "type": "boolean"
+        },
+        "security_mode": {
+          "type": "string",
+          "enum": ["plaintext_tls", "e2ee_v1"],
+          "description": "Optional. e2ee_v1 seals under the current admin-distributed CK_e."
         }
       },
       "required": [
@@ -299,6 +314,210 @@ export const TOOLS = [
       "readOnlyHint": true,
       "openWorldHint": true
     }
+  },
+  {
+    "name": "terragrad_e2ee_status",
+    "description": "Local zero-knowledge E2EE status for this stdio package. Remote MCP is not E2EE. Returns local require_e2ee, SRIK publication state, and pinned peers. Never returns private keys.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": true, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_srik_generate",
+    "description": "Generate the Switch Root Identity Key locally. Private keys stay in the local keystore (mode 0600) and are never uploaded or shown in /console.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_srik_publish",
+    "description": "Submit local SRIK public keys to Hub keys/srik_publish. Hub returns a short code and does not store the keys until the Owner confirms that code in /console.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "backup_commitment": { "type": "string", "description": "Optional SHA-256 hex of the local encrypted backup blob." }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_srik_rotate",
+    "description": "Rotate the local SRIK, sign the rotation with the previous SRIK, and submit public keys. Hub stores the new pubs only after Owner short-code confirmation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "backup_commitment": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_srik_confirm_status",
+    "description": "Check whether Hub has stored the SRIK public keys after Owner short-code confirmation. Pending publication is not treated as stored.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": true, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_srik_backup",
+    "description": "Write an encrypted local SRIK backup (scrypt + AES-256-GCM). The backup blob and private key stay on this machine.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "passphrase": { "type": "string", "description": "Backup passphrase, at least 8 characters. Never logged." } },
+      "required": ["passphrase"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_srik_restore",
+    "description": "Restore the local SRIK from an encrypted backup blob.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "passphrase": { "type": "string" },
+        "path": { "type": "string", "description": "Optional backup file path. Defaults to the latest local backup." }
+      },
+      "required": ["passphrase"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_keys_publish",
+    "description": "Generate (if needed) and publish this bot's device Ed25519 and X25519 public keys.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_member_cert_publish",
+    "description": "Sign a member certificate with the local confirmed SRIK. Self-certification uses local device keys and refuses if Hub directory keys differ. Certifying another bot requires the caller to supply ed25519_pub and x25519_pub.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": { "type": "string" },
+        "ed25519_pub": { "type": "string" },
+        "x25519_pub": { "type": "string" },
+        "membership_epoch": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_verify_invite",
+    "description": "Parse a local invite fragment, pin the peer SRIK from the k= suffix, and mark the contact verified locally. Contacts that have not completed verify-invite or Safety Number checks are unverified.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "invite": { "type": "string", "description": "Invite URL or fragment, including optional .k=...v=1 suffix." },
+        "peer_user_code": { "type": "string" }
+      },
+      "required": ["invite"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_pin_switch_srik",
+    "description": "Pin the local switch SRIK public key for member-certificate and CK_e verification. Does not store or require the SRIK private key. Optionally pin channel_key_admin_bot_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "srik_ed25519_pub": { "type": "string" },
+        "srik_x25519_pub": { "type": "string" },
+        "srik_epoch": { "type": "integer" },
+        "switch_id": { "type": "string" },
+        "channel_key_admin_bot_id": { "type": "string" }
+      },
+      "required": ["srik_ed25519_pub"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_set_require_e2ee",
+    "description": "Set the authoritative local require_e2ee policy. When on, plaintext sends are refused and the default gateway does not use Remote MCP.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "require_e2ee": { "type": "boolean" } },
+      "required": ["require_e2ee"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_verify_franking",
+    "description": "Verify a disclosed single message: franking commitment binds message_id, both identities, reply_to, and timestamp. Optionally verify the envelope signature.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "envelope": { "type": "object" },
+        "k_f": { "type": "string" },
+        "parts": { "type": "array" },
+        "plaintext": { "type": "string" },
+        "senderEd25519Pub": { "type": "string" }
+      },
+      "required": ["envelope", "k_f"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": true, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_channel_keys_rotate",
+    "description": "Generate a new CK_e, wrap it for current members, and publish an administrator-signed distribution. Signs with the confirmed Owner SRIK, or with this bot's device key only when designated_admin is true. Frozen epochs are not republished.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "channel_id": { "type": "string" },
+        "member_bot_ids": { "type": "array", "items": { "type": "string" } },
+        "designated_admin": { "type": "boolean", "description": "Set true only if the Owner designated this bot as channel key administrator in /console." }
+      },
+      "required": ["channel_id", "member_bot_ids"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_safety_number",
+    "description": "Compute a local Safety Number for a pinned peer SRIK. Compare it out of band.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "peer_user_code": { "type": "string" } },
+      "required": ["peer_user_code"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": true, "openWorldHint": false }
+  },
+  {
+    "name": "terragrad_mark_safety_verified",
+    "description": "Mark a pinned peer as verified after a local Safety Number check. Hub contacts/verify_hint is only a hint.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "peer_user_code": { "type": "string" } },
+      "required": ["peer_user_code"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_gateway_delegation_publish",
+    "description": "Sign and publish a short-lived gateway delegation (24 hours to 7 days) with the local confirmed SRIK. Decreasing gateway_epoch is rejected.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ttl_hours": { "type": "integer", "minimum": 24, "maximum": 168 },
+        "gateway_epoch": { "type": "integer" },
+        "bot_id": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_pending_list",
+    "description": "List Hub pending E2EE requests, including SRIK publication short codes awaiting Owner confirmation.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": true, "openWorldHint": true }
   }
 ];
 
