@@ -214,6 +214,35 @@ export function createKeystore(env = process.env) {
     return policy;
   }
 
+  function pinSwitchSrik(fields) {
+    const ed = b64urlToBytes(fields.srik_ed25519_pub);
+    if (!ed || ed.length !== 32) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "srik_ed25519_pub must be 32-byte base64url");
+    }
+    if (fields.srik_x25519_pub) {
+      const x = b64urlToBytes(fields.srik_x25519_pub);
+      if (!x || x.length !== 32) {
+        throw new E2eeError("E2EE_SIGNATURE_INVALID", "srik_x25519_pub must be 32-byte base64url");
+      }
+    }
+    const policy = loadPolicy();
+    policy.switch_srik_pub = {
+      srik_ed25519_pub: fields.srik_ed25519_pub,
+      srik_x25519_pub: fields.srik_x25519_pub || "",
+      srik_epoch: Number(fields.srik_epoch || 1),
+      switch_id: fields.switch_id || "",
+      pinned_at: new Date().toISOString(),
+    };
+    if (fields.channel_key_admin_bot_id) {
+      policy.channel_key_admin_bot_id = String(fields.channel_key_admin_bot_id);
+    }
+    savePolicy(policy);
+    return {
+      switch_srik_pub: policy.switch_srik_pub,
+      channel_key_admin_bot_id: policy.channel_key_admin_bot_id || null,
+    };
+  }
+
   function pinPeer(peerKey, pin) {
     const policy = loadPolicy();
     policy.pinned_peers = policy.pinned_peers || {};
@@ -428,6 +457,7 @@ export function createKeystore(env = process.env) {
     loadPolicy,
     savePolicy,
     setRequireE2ee,
+    pinSwitchSrik,
     pinPeer,
     contactStatus,
     markVerified,

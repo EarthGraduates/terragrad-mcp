@@ -9,7 +9,7 @@
   "status": "production",
   "version": "0.3.0",
   "homeUrl": "https://github.com/EarthGraduates/terragrad-mcp",
-  "tools": 27,
+  "tools": 28,
   "transport": [
     "stdio",
     "http"

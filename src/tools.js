@@ -418,6 +418,23 @@ export const TOOLS = [
     "annotations": { "readOnlyHint": false, "openWorldHint": false }
   },
   {
+    "name": "terragrad_pin_switch_srik",
+    "description": "Pin the local switch SRIK public key for member-certificate and CK_e verification. Does not store or require the SRIK private key. Optionally pin channel_key_admin_bot_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "srik_ed25519_pub": { "type": "string" },
+        "srik_x25519_pub": { "type": "string" },
+        "srik_epoch": { "type": "integer" },
+        "switch_id": { "type": "string" },
+        "channel_key_admin_bot_id": { "type": "string" }
+      },
+      "required": ["srik_ed25519_pub"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": false }
+  },
+  {
     "name": "terragrad_set_require_e2ee",
     "description": "Set the authoritative local require_e2ee policy. When on, plaintext sends are refused and the default gateway does not use Remote MCP.",
     "inputSchema": {

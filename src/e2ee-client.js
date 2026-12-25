@@ -27,6 +27,7 @@ const LOCAL_TOOLS = new Set([
   "terragrad_member_cert_publish",
   "terragrad_verify_invite",
   "terragrad_set_require_e2ee",
+  "terragrad_pin_switch_srik",
   "terragrad_verify_franking",
   "terragrad_channel_keys_rotate",
   "terragrad_safety_number",
@@ -251,18 +252,24 @@ export function createE2eeRuntime(env, hub) {
     };
   }
 
-  function requireLocalSrik() {
+  function localSwitchSrikPub() {
     const srik = store.loadSrik();
-    if (!srik || !srik.srik_ed25519_pub) {
-      throw new E2eeError("E2EE_SIGNATURE_INVALID", "local SRIK is required to verify member certificates");
+    if (srik && srik.srik_ed25519_pub) return srik.srik_ed25519_pub;
+    return store.loadPolicy().switch_srik_pub?.srik_ed25519_pub || null;
+  }
+
+  function requireSwitchSrikPub() {
+    const pub = localSwitchSrikPub();
+    if (!pub) {
+      throw new E2eeError("E2EE_SIGNATURE_INVALID", "local SRIK or pinned switch SRIK public key is required to verify member certificates");
     }
-    return srik;
+    return pub;
   }
 
   async function certifiedMember(botId) {
-    const srik = requireLocalSrik();
+    const srikPub = requireSwitchSrikPub();
     const dir = await lookupPeerDirectory({ bot_id: botId });
-    const cert = verifyMemberCertificate(dir.device_key, srik.srik_ed25519_pub);
+    const cert = verifyMemberCertificate(dir.device_key, srikPub);
     if (cert.bot_id !== botId) {
       throw new E2eeError("E2EE_SIGNATURE_INVALID", "member certificate bot_id does not match the target bot");
     }
@@ -436,14 +443,11 @@ export function createE2eeRuntime(env, hub) {
       return rec.bot_gw_ed25519_pub;
     }
 
-    const srik = store.loadSrik();
-    if (!srik || !srik.srik_ed25519_pub) {
-      throw new E2eeError("E2EE_SIGNATURE_INVALID", "local SRIK is required to verify an internal member certificate");
-    }
+    const srikPub = requireSwitchSrikPub();
     const botId = envelope.from_bot_id || (String(envelope.signer_kid || "").startsWith("bot:") ? envelope.signer_kid.slice(4) : "");
     if (!botId) throw new E2eeError("E2EE_SIGNATURE_INVALID", "internal envelope is missing from_bot_id");
     const dir = await lookupPeerDirectory({ bot_id: botId });
-    const cert = verifyMemberCertificate(dir.device_key, srik.srik_ed25519_pub);
+    const cert = verifyMemberCertificate(dir.device_key, srikPub);
     if (cert.bot_id !== botId) {
       throw new E2eeError("E2EE_SIGNATURE_INVALID", "member certificate bot_id does not match the sender");
     }
@@ -480,9 +484,7 @@ export function createE2eeRuntime(env, hub) {
     });
 
     try {
-      if (store.hasMessageId(envelope.message_id) && msg._local_seen) {
-        return { ...msg, duplicate: true };
-      }
+      const alreadySeen = store.hasMessageId(envelope.message_id);
       const senderPub = await senderPubFor(envelope, msg);
       if (!senderPub) throw new E2eeError("E2EE_SIGNATURE_INVALID", "sender verification key is missing");
       let opened;
@@ -499,6 +501,17 @@ export function createE2eeRuntime(env, hub) {
           recipientX25519Priv: device.x25519_priv,
           senderEd25519Pub: senderPub,
         });
+      }
+      if (alreadySeen) {
+        return {
+          ...msg,
+          parts: opened.parts,
+          encryption: SECURITY_E2EE_V1,
+          plaintext_available: true,
+          franking: { k_f: opened.k_f, commitment: envelope.commitment },
+          decrypted_locally: true,
+          duplicate: true,
+        };
       }
       store.rememberMessageId(envelope.message_id);
       if (envelope.to_user_code || msg.origin === "external") {
@@ -538,9 +551,13 @@ export function createE2eeRuntime(env, hub) {
     const adminKid = String(got.admin_kid || got.distribution.admin_kid || "");
     let adminPub;
     if (adminKid.startsWith("srik:")) {
-      adminPub = requireLocalSrik().srik_ed25519_pub;
+      adminPub = requireSwitchSrikPub();
     } else if (adminKid.startsWith("bot:")) {
       const adminBotId = adminKid.slice(4);
+      const pinnedAdmin = store.loadPolicy().channel_key_admin_bot_id;
+      if (!pinnedAdmin || pinnedAdmin !== adminBotId) {
+        throw new E2eeError("E2EE_SIGNATURE_INVALID", "bot channel-key administrator is not the locally pinned channel_key_admin_bot_id");
+      }
       const { cert } = await certifiedMember(adminBotId);
       adminPub = cert.ed25519_pub;
     } else {
@@ -602,13 +619,13 @@ export function createE2eeRuntime(env, hub) {
 
     let adminKid;
     let signPriv;
-    if (srikNow && srikNow.publication?.status === "confirmed") {
-      adminKid = "srik:" + id.switch_id + ":" + srikNow.srik_epoch;
-      signPriv = srikNow.srik_ed25519_priv;
-    } else if (args.designated_admin === true) {
+    if (args.designated_admin === true) {
       adminKid = "bot:" + id.bot_id;
       const device = await publishDeviceKeys();
       signPriv = device.ed25519_priv;
+    } else if (srikNow && srikNow.publication?.status === "confirmed") {
+      adminKid = "srik:" + id.switch_id + ":" + srikNow.srik_epoch;
+      signPriv = srikNow.srik_ed25519_priv;
     } else {
       throw new E2eeError(
         "E2EE_SIGNATURE_INVALID",
@@ -773,6 +790,8 @@ export function createE2eeRuntime(env, hub) {
             return d ? { bot_id: d.bot_id, kid: d.kid, ed25519_pub: d.ed25519_pub, x25519_pub: d.x25519_pub } : null;
           })(),
           pinned_peers: Object.keys(policy.pinned_peers || {}),
+          switch_srik_pub: policy.switch_srik_pub || null,
+          channel_key_admin_bot_id: policy.channel_key_admin_bot_id || null,
           contacts: policy.contacts || {},
           keystore: store.home,
         });
@@ -810,6 +829,8 @@ export function createE2eeRuntime(env, hub) {
         return textResult(verifyInviteLocal(args.invite, args.peer_user_code));
       case "terragrad_set_require_e2ee":
         return textResult({ ok: true, require_e2ee: store.setRequireE2ee(args.require_e2ee).require_e2ee });
+      case "terragrad_pin_switch_srik":
+        return textResult({ ok: true, ...store.pinSwitchSrik(args), note: "Pinned switch SRIK public key only. The SRIK private key is not stored." });
       case "terragrad_verify_franking":
         return textResult(verifyDisclosedMessage(args));
       case "terragrad_channel_keys_rotate":
@@ -854,6 +875,7 @@ export function createE2eeRuntime(env, hub) {
         if (!hub.hasKey && name !== "terragrad_e2ee_status" && name !== "terragrad_srik_generate"
             && name !== "terragrad_srik_backup" && name !== "terragrad_srik_restore"
             && name !== "terragrad_verify_invite" && name !== "terragrad_set_require_e2ee"
+            && name !== "terragrad_pin_switch_srik"
             && name !== "terragrad_verify_franking" && name !== "terragrad_safety_number") {
           return fallback(name, safeArgs);
         }
