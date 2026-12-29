@@ -298,24 +298,57 @@ export function createKeystore(env = process.env) {
     writeJson(p.senderChain, chain);
   }
 
+  const SEEN_RETENTION_MS = 24 * 3600 * 1000;
+
+  function migrateSeen(raw) {
+    const now = Date.now();
+    const records = [];
+    const seenIds = new Set();
+    if (Array.isArray(raw?.records)) {
+      for (const row of raw.records) {
+        if (!row || !row.id) continue;
+        records.push({ id: String(row.id), seen_at: Number(row.seen_at) || now });
+        seenIds.add(String(row.id));
+      }
+    }
+    if (Array.isArray(raw?.ids)) {
+      for (const id of raw.ids) {
+        const key = String(id);
+        if (seenIds.has(key)) continue;
+        records.push({ id: key, seen_at: now });
+        seenIds.add(key);
+      }
+    }
+    return { records };
+  }
+
+  function pruneSeen(data, now = Date.now()) {
+    const last = Number(data.last_observed_at || 0);
+    if (last && now + 60_000 < last) {
+      return data;
+    }
+    const records = (data.records || []).filter((row) => now - Number(row.seen_at || 0) <= SEEN_RETENTION_MS);
+    return { records, last_observed_at: Math.max(now, last) };
+  }
+
   function loadSeen() {
-    return readJson(p.seen, { ids: [] });
+    return migrateSeen(readJson(p.seen, { records: [] }));
   }
 
   function rememberMessageId(messageId) {
-    const seen = loadSeen();
-    const ids = Array.isArray(seen.ids) ? seen.ids : [];
-    if (ids.includes(messageId)) return false;
-    ids.push(messageId);
-    if (ids.length > 5000) ids.splice(0, ids.length - 5000);
+    const now = Date.now();
+    const seen = pruneSeen(loadSeen(), now);
+    if (seen.records.some((row) => row.id === messageId)) return false;
+    seen.records.push({ id: messageId, seen_at: now });
+    seen.last_observed_at = now;
     ensureLayout();
-    writeJson(p.seen, { ids });
+    writeJson(p.seen, seen);
     return true;
   }
 
   function hasMessageId(messageId) {
-    const seen = loadSeen();
-    return Array.isArray(seen.ids) && seen.ids.includes(messageId);
+    const seen = pruneSeen(loadSeen());
+    return seen.records.some((row) => row.id === messageId);
   }
 
   function loadChannels() {

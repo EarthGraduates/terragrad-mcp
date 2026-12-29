@@ -4,6 +4,8 @@ import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "terragrad-mcp.js");
 const EXPECTED_TOOLS = [
@@ -23,6 +25,7 @@ const EXPECTED_TOOLS = [
 function startServer(env = {}) {
   const childEnv = { ...process.env, ...env };
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete childEnv[k];
+  if (!childEnv.TERRAGRAD_HOME) childEnv.TERRAGRAD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tg-stdio-"));
   const child = spawn(process.execPath, [BIN], { stdio: ["pipe", "pipe", "pipe"], env: childEnv });
   const pending = new Map();
   const lines = [];
@@ -134,7 +137,7 @@ after(() => new Promise((r) => mock.close(r)));
 // ---------- Tests ----------
 
 test("CLI --version and --help", () => {
-  assert.equal(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim(), "0.3.0");
+  assert.equal(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim(), "0.4.0");
   const help = execFileSync(process.execPath, [BIN, "--help"], { encoding: "utf8" });
   assert.match(help, /TERRAGRAD_API_KEY/);
   assert.match(help, /TERRAGRAD_HUB_URL/);

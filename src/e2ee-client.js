@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { createKeystore } from "./keystore.js";
 import { E2eeError, e2eeErrorResult } from "./errors.js";
 import { parseInviteFragment, srikFingerprint, safetyNumber } from "./invite.js";
-import { verifyGatewayDelegation, verifyMemberCertificate, verifyChannelAdminSignature } from "./delegation.js";
+import { verifyGatewayDelegation, verifyMemberCertificate, verifyChannelAdminSignature, verifyMemberRole, verifyGatewayState } from "./delegation.js";
 import {
   sealDirectMessage, sealChannelMessage, openDirectMessage, openChannelMessage,
   verifyDisclosedMessage, senderChainHash, wrapChannelKey, unwrapChannelKey, placeholderParts,
@@ -13,6 +13,7 @@ import { ed25519SignB64, ed25519VerifyB64 } from "./device-crypto.js";
 import { randomBytes } from "./encoding.js";
 import {
   SECURITY_E2EE_V1, channelDistCanonical, srikRotationCanonical, gdcCanonical, memberCertCanonical,
+  memberRoleCanonical, gatewayStateCanonical, MEMBER_ROLE_TYPE, GATEWAY_STATE_TYPE, ROLE_MAX_TTL_MS,
 } from "./wire.js";
 
 const LOCAL_TOOLS = new Set([
@@ -33,6 +34,8 @@ const LOCAL_TOOLS = new Set([
   "terragrad_safety_number",
   "terragrad_mark_safety_verified",
   "terragrad_gateway_delegation_publish",
+  "terragrad_publish_member_role",
+  "terragrad_publish_gateway_state",
   "terragrad_pending_list",
 ]);
 
@@ -747,6 +750,96 @@ export function createE2eeRuntime(env, hub) {
     return rpc("keys/member_cert_publish", { ...rec, sig });
   }
 
+  async function resolveCertifiedKeys(args, id) {
+    const targetBotId = String(args.bot_id || id.bot_id);
+    let ed25519Pub;
+    let x25519Pub;
+    let membershipEpoch = Number(args.membership_epoch || 1);
+    if (targetBotId === id.bot_id) {
+      const local = store.loadDevice() || store.ensureDevice(id.bot_id);
+      const dir = await lookupPeerDirectory({ bot_id: id.bot_id });
+      if (dir.device_key && (dir.device_key.ed25519_pub !== local.ed25519_pub || dir.device_key.x25519_pub !== local.x25519_pub)) {
+        throw new E2eeError("PEER_KEY_MISMATCH", "Hub directory device keys differ from the local device keys; refusing to certify substituted keys");
+      }
+      ed25519Pub = local.ed25519_pub;
+      x25519Pub = local.x25519_pub;
+      membershipEpoch = Number(args.membership_epoch || dir.device_key?.membership_epoch || dir.device_key?.member_cert?.membership_epoch || 1);
+    } else {
+      if (!args.ed25519_pub || !args.x25519_pub) {
+        throw new E2eeError("E2EE_SIGNATURE_INVALID", "certifying another bot requires the caller to supply ed25519_pub and x25519_pub");
+      }
+      const dir = await lookupPeerDirectory({ bot_id: targetBotId });
+      if (dir.device_key && (dir.device_key.ed25519_pub !== args.ed25519_pub || dir.device_key.x25519_pub !== args.x25519_pub)) {
+        throw new E2eeError("PEER_KEY_MISMATCH", "supplied device keys differ from the Hub directory; refusing to certify");
+      }
+      ed25519Pub = args.ed25519_pub;
+      x25519Pub = args.x25519_pub;
+      membershipEpoch = Number(args.membership_epoch || dir.device_key?.membership_epoch || dir.device_key?.member_cert?.membership_epoch || 1);
+    }
+    return { targetBotId, ed25519Pub, x25519Pub, membershipEpoch };
+  }
+
+  function roleTtlMs(args) {
+    const hours = Number(args.ttl_hours == null ? 168 : args.ttl_hours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 168) {
+      throw new E2eeError("MEMBER_ROLE_INVALID", "ttl_hours must be between 1 and 168");
+    }
+    return Math.min(ROLE_MAX_TTL_MS, Math.round(hours * 3600 * 1000));
+  }
+
+  async function publishMemberRole(args = {}) {
+    const id = await loadIdentity();
+    await refreshSrikPublication();
+    const srik = store.loadSrik();
+    if (!srik || srik.publication?.status !== "confirmed") {
+      throw new E2eeError("MEMBER_ROLE_INVALID", "SRIK public keys must be confirmed before member role declarations");
+    }
+    const role = String(args.role || "");
+    if (role !== "internal" && role !== "gateway") {
+      throw new E2eeError("MEMBER_ROLE_INVALID", "role must be internal or gateway");
+    }
+    const keys = await resolveCertifiedKeys(args, id);
+    const now = Date.now();
+    const rec = {
+      bot_id: keys.targetBotId,
+      ed25519_pub: keys.ed25519Pub,
+      gateway_epoch: Number(args.gateway_epoch || id.gateway_epoch || 1),
+      issued_at: new Date(now).toISOString(),
+      membership_epoch: keys.membershipEpoch,
+      not_after: new Date(now + roleTtlMs(args)).toISOString(),
+      role,
+      switch_id: id.switch_id,
+      type: MEMBER_ROLE_TYPE,
+      x25519_pub: keys.x25519Pub,
+    };
+    const canonical = memberRoleCanonical(rec);
+    const sig = ed25519SignB64(srik.srik_ed25519_priv, canonicalBytes(canonical));
+    verifyMemberRole(canonical, sig, srik.srik_ed25519_pub);
+    return rpc("keys/member_role_publish", { ...canonical, sig });
+  }
+
+  async function publishGatewayState(args = {}) {
+    const id = await loadIdentity();
+    await refreshSrikPublication();
+    const srik = store.loadSrik();
+    if (!srik || srik.publication?.status !== "confirmed") {
+      throw new E2eeError("GATEWAY_STATE_INVALID", "SRIK public keys must be confirmed before gateway state declarations");
+    }
+    const now = Date.now();
+    const rec = {
+      default_bot_id: String(args.default_bot_id || id.default_bot_id || id.bot_id),
+      gateway_epoch: Number(args.gateway_epoch || id.gateway_epoch || 1),
+      issued_at: new Date(now).toISOString(),
+      not_after: new Date(now + roleTtlMs(args)).toISOString(),
+      switch_id: id.switch_id,
+      type: GATEWAY_STATE_TYPE,
+    };
+    const canonical = gatewayStateCanonical(rec);
+    const sig = ed25519SignB64(srik.srik_ed25519_priv, canonicalBytes(canonical));
+    verifyGatewayState(canonical, sig, srik.srik_ed25519_pub);
+    return rpc("keys/gateway_state_publish", { ...canonical, sig });
+  }
+
   function verifyInviteLocal(invite, peerUserCode) {
     const parsed = parseInviteFragment(invite);
     if (!parsed.srik) {
@@ -861,6 +954,10 @@ export function createE2eeRuntime(env, hub) {
       }
       case "terragrad_gateway_delegation_publish":
         return textResult(await publishGdc(args));
+      case "terragrad_publish_member_role":
+        return textResult(await publishMemberRole(args));
+      case "terragrad_publish_gateway_state":
+        return textResult(await publishGatewayState(args));
       case "terragrad_pending_list":
         return textResult(await rpc("e2ee/pending_list", {}));
       default:

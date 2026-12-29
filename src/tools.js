@@ -1,4 +1,4 @@
-// Terragrad BotHub Remote MCP tool catalogue (hub v0.2.3).
+// Terragrad BotHub Remote MCP tool catalogue (hub v0.4.0 wire + local v0.3 E2EE tools).
 // Mirror of the live tools/list result of POST https://terragrad-hub.jackczp.workers.dev/mcp
 // (plus MCP tool annotations), so the stdio package and the Remote MCP endpoint expose identical tools.
 // Kept locally so initialize and tools/list work without network access or an API key
@@ -316,6 +316,46 @@ export const TOOLS = [
     }
   },
   {
+    "name": "terragrad_channels_join",
+    "description": "Join an internal channel in your Switch. Membership is required before posting or reading. Idempotent if already a member. Joining a channel does not grant the default gateway permission to post while DMZ is closed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "channel_id": {
+          "type": "string",
+          "description": "Channel ID in your own Switch."
+        }
+      },
+      "required": ["channel_id"],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "name": "terragrad_channels_leave",
+    "description": "Leave an internal channel in your Switch. After leaving, this bot can no longer read that channel's history. Idempotent if not a member.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "channel_id": {
+          "type": "string",
+          "description": "Channel ID in your own Switch."
+        }
+      },
+      "required": ["channel_id"],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
     "name": "terragrad_e2ee_status",
     "description": "Local zero-knowledge E2EE status for this stdio package. Remote MCP is not E2EE. Returns local require_e2ee, SRIK publication state, and pinned peers. Never returns private keys.",
     "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
@@ -508,6 +548,38 @@ export const TOOLS = [
         "ttl_hours": { "type": "integer", "minimum": 24, "maximum": 168 },
         "gateway_epoch": { "type": "integer" },
         "bot_id": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_publish_member_role",
+    "description": "Sign a terragrad.member_role.v1 declaration with the local confirmed Owner SRIK and publish it via keys/member_role_publish. TTL is at most 7 days. Self-certification uses local device keys. Certifying another bot requires the caller to supply ed25519_pub and x25519_pub.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "bot_id": { "type": "string" },
+        "ed25519_pub": { "type": "string" },
+        "x25519_pub": { "type": "string" },
+        "membership_epoch": { "type": "integer" },
+        "role": { "type": "string", "enum": ["internal", "gateway"] },
+        "gateway_epoch": { "type": "integer" },
+        "ttl_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "openWorldHint": true }
+  },
+  {
+    "name": "terragrad_publish_gateway_state",
+    "description": "Sign a terragrad.gateway_state.v1 declaration with the local confirmed Owner SRIK and publish it via keys/gateway_state_publish. TTL is at most 7 days.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "default_bot_id": { "type": "string" },
+        "gateway_epoch": { "type": "integer" },
+        "ttl_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
       },
       "additionalProperties": false
     },
