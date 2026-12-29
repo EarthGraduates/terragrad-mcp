@@ -1,9 +1,11 @@
 // Minimal, zero-dependency MCP server core for terragrad-mcp.
 import { listTools, TOOL_BY_NAME } from "./tools.js";
 import { createE2eeRuntime } from "./e2ee-client.js";
+import { resolveHome } from "./keystore.js";
+import { acquireHomeLock } from "./runner/lock.js";
 
 export const SERVER_NAME = "terragrad-mcp";
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = "0.4.0";
 export const DEFAULT_HUB_URL = "https://terragrad-hub.jackczp.workers.dev";
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const LATEST_PROTOCOL_VERSION = "2025-06-18";
@@ -154,6 +156,10 @@ export function toA2aCalls(name, a) {
       // /a2a channels/pull pages by message row id; the MCP tool pages by channel_seq, which is
       // translated client-side in callViaA2a.
       return [{ method: "channels/pull", params: { channel_id: requireString(a.channel_id, "channel_id") } }];
+    case "terragrad_channels_join":
+      return [{ method: "channels/join", params: { channel_id: requireString(a.channel_id, "channel_id") } }];
+    case "terragrad_channels_leave":
+      return [{ method: "channels/leave", params: { channel_id: requireString(a.channel_id, "channel_id") } }];
     default:
       return null;
   }
@@ -365,6 +371,22 @@ export async function handleMessage(msg, hub) {
 }
 
 export function runStdioServer({ stdin, stdout, stderr, env }) {
+  const home = resolveHome(env);
+  let heldLock = null;
+  try {
+    heldLock = acquireHomeLock(home, { mode: "stdio" });
+  } catch (e) {
+    stderr.write("[terragrad-mcp] " + (e && e.message ? e.message : e) + "\n");
+    process.exit(1);
+  }
+  const releaseLock = () => {
+    if (heldLock) {
+      try { heldLock.release(); } catch { /* ignore */ }
+      heldLock = null;
+    }
+  };
+  process.on("exit", releaseLock);
+
   const hub = createHubClient(env, stderr);
   const e2ee = createE2eeRuntime(env, hub);
   const originalCallTool = hub.callTool.bind(hub);
@@ -420,6 +442,7 @@ export function runStdioServer({ stdin, stdout, stderr, env }) {
   stdin.on("end", async () => {
     if (buffer.trim()) processLine(buffer);
     await Promise.allSettled([...pending]);
+    releaseLock();
     process.exit(0);
   });
   stdin.on("error", (e) => {

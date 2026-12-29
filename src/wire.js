@@ -7,6 +7,10 @@ export const HPKE_INFO = "TG-E2EE-v1";
 export const PLACEHOLDER_TEXT = "[encrypted e2ee_v1 message; plaintext unavailable]";
 export const GDC_MIN_TTL_MS = 24 * 3600 * 1000;
 export const GDC_MAX_TTL_MS = 7 * 24 * 3600 * 1000;
+export const ROLE_MAX_TTL_MS = 7 * 24 * 3600 * 1000;
+export const CLOCK_SKEW_MS = 60 * 1000;
+export const MEMBER_ROLE_TYPE = "terragrad.member_role.v1";
+export const GATEWAY_STATE_TYPE = "terragrad.gateway_state.v1";
 
 export const SIGNED_ENVELOPE_FIELDS = [
   "v", "security_mode", "suite",
@@ -64,5 +68,31 @@ export function srikRotationCanonical(rec) {
     srik_epoch: Number(rec.srik_epoch),
     srik_x25519_pub: rec.srik_x25519_pub,
     switch_id: rec.switch_id,
+  };
+}
+
+export function memberRoleCanonical(rec) {
+  return {
+    bot_id: rec.bot_id,
+    ed25519_pub: rec.ed25519_pub,
+    gateway_epoch: Number(rec.gateway_epoch),
+    issued_at: rec.issued_at,
+    membership_epoch: Number(rec.membership_epoch),
+    not_after: rec.not_after,
+    role: rec.role,
+    switch_id: rec.switch_id,
+    type: rec.type || MEMBER_ROLE_TYPE,
+    x25519_pub: rec.x25519_pub,
+  };
+}
+
+export function gatewayStateCanonical(rec) {
+  return {
+    default_bot_id: rec.default_bot_id,
+    gateway_epoch: Number(rec.gateway_epoch),
+    issued_at: rec.issued_at,
+    not_after: rec.not_after,
+    switch_id: rec.switch_id,
+    type: rec.type || GATEWAY_STATE_TYPE,
   };
 }

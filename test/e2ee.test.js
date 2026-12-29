@@ -184,6 +184,7 @@ test("unverified contact status until verify-invite pins the peer SRIK", () => {
     encoding: "utf8",
     env: { ...process.env, TERRAGRAD_HOME: home },
   });
+  assert.equal(fs.existsSync(path.join(home, ".runner.lock")), false);
   const body = JSON.parse(out);
   assert.equal(body.pinned, true);
   assert.equal(body.verification_status, "unverified");
@@ -196,7 +197,9 @@ test("unverified contact status until verify-invite pins the peer SRIK", () => {
 });
 
 function startServer(env = {}) {
-  const child = spawn(process.execPath, [BIN], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...env } });
+  const merged = { ...process.env, ...env };
+  if (!merged.TERRAGRAD_HOME) merged.TERRAGRAD_HOME = tmpHome();
+  const child = spawn(process.execPath, [BIN], { stdio: ["pipe", "pipe", "pipe"], env: merged });
   const pending = new Map();
   let buf = "";
   child.stdout.setEncoding("utf8");

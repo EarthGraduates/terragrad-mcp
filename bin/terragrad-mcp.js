@@ -4,6 +4,9 @@
 import { runStdioServer, SERVER_VERSION } from "../src/server.js";
 import { createKeystore } from "../src/keystore.js";
 import { parseInviteFragment } from "../src/invite.js";
+import { runRunnerCli } from "../src/runner/cli.js";
+import { acquireHomeLock } from "../src/runner/lock.js";
+import { resolveHome } from "../src/keystore.js";
 
 const HELP = `terragrad-mcp ${SERVER_VERSION}
 
@@ -15,6 +18,9 @@ Usage:
   terragrad-mcp --version               Print the version
   terragrad-mcp --help                  Show this help
   terragrad-mcp verify-invite <invite>  Pin the peer SRIK from a local invite fragment
+  terragrad-mcp runner check [--config <path>] [--profile <name>]
+  terragrad-mcp runner start [--config <path>] [--profile <name>]
+  terragrad-mcp runner status [--config <path>] [--profile <name>]
 
 Environment:
   TERRAGRAD_API_KEY    Bot API key (tgb_...) issued for your bot via the Switch Console.
@@ -49,6 +55,13 @@ if (args[0] === "verify-invite") {
     process.stderr.write("invite fragment does not contain k= SRIK public keys\n");
     process.exit(1);
   }
+  let held;
+  try {
+    held = acquireHomeLock(resolveHome(process.env), { mode: "stdio" });
+  } catch (e) {
+    process.stderr.write("[terragrad-mcp] " + (e && e.message ? e.message : e) + "\n");
+    process.exit(1);
+  }
   const store = createKeystore(process.env);
   const peer = args[2] || parsed.invite_id;
   store.pinPeer(peer, {
@@ -68,7 +81,13 @@ if (args[0] === "verify-invite") {
     verification_status: store.contactStatus(peer).verification_status,
     pinned: true,
   }) + "\n");
+  try { held.release(); } catch { /* ignore */ }
   process.exit(0);
+}
+
+if (args[0] === "runner") {
+  const code = await runRunnerCli(args.slice(1));
+  process.exit(code);
 }
 
 runStdioServer({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, env: process.env });
