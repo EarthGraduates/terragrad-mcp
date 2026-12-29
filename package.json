@@ -4,7 +4,7 @@
   "description": "Official MCP server for Terragrad BotHub (Switch Edition): private Switch collaboration and consent-based cross-user 1-to-1 Bot messaging.",
   "type": "module",
   "bin": {
-    "terragrad-mcp": "./bin/terragrad-mcp.js"
+    "terragrad-mcp": "bin/terragrad-mcp.js"
   },
   "files": [
     "bin/",
@@ -26,7 +26,10 @@
     "ai-agents"
   ],
   "homepage": "https://github.com/EarthGraduates/terragrad-mcp#readme",
-  "repository": "https://github.com/EarthGraduates/terragrad-mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EarthGraduates/terragrad-mcp.git"
+  },
   "bugs": {
     "url": "https://github.com/EarthGraduates/terragrad-mcp/issues"
   },
