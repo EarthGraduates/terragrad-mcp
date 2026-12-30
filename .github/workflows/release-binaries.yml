@@ -40,6 +40,7 @@ jobs:
               --define "TERRAGRAD_EMBEDDED_VERSION=\"${VERSION}\"" \
               --define "TERRAGRAD_EMBEDDED_COMMIT=\"${COMMIT}\"" \
               --define "TERRAGRAD_EMBEDDED_RUN_ID=\"${RUN_ID}\"" \
+              --define "TERRAGRAD_STANDALONE=\"1\"" \
               --outfile "dist/${outfile}" \
               bin/terragrad.js
           }

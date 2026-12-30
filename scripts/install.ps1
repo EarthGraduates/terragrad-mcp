@@ -46,8 +46,14 @@ try {
 
   $gh = Get-Command gh -ErrorAction SilentlyContinue
   if ($gh) {
-    & gh attestation verify $BinPath --repo $Repo
-    if ($LASTEXITCODE -ne 0) { throw "gh attestation verify failed" }
+    $ghOut = & gh attestation verify $BinPath --repo $Repo 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+      if ($ghOut -match "not logged|not authenticated|gh auth login|authentication required|HTTP 401|unauthorized|offline|network|Could not resolve|No such host|Connection refused|timed out|timeout") {
+        Write-Warning "gh is installed but attestation verify could not complete (not logged in or offline); SHA-256 matched, continuing"
+      } else {
+        throw "gh attestation verify failed"
+      }
+    }
   }
 
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

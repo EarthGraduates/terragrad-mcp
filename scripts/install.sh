@@ -75,12 +75,22 @@ download() {
 
 if [ "$VERSION" = "latest" ]; then
   latest_url="https://github.com/${REPO}/releases/latest"
+  api_url="https://api.github.com/repos/${REPO}/releases/latest"
+  resolved=""
   if command -v curl >/dev/null 2>&1; then
     resolved=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$latest_url")
+    VERSION=$(basename "$resolved")
+  elif command -v wget >/dev/null 2>&1; then
+    api_json=$(wget -qO- --header="Accept: application/vnd.github+json" "$api_url" || true)
+    VERSION=$(printf '%s' "$api_json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    if [ -z "$VERSION" ]; then
+      resolved=$(wget -qS --max-redirect=0 -O /dev/null "$latest_url" 2>&1 | awk 'tolower($1)=="location:" { print $2 }' | tr -d '\r' | tail -n 1)
+      VERSION=$(basename "$resolved")
+    fi
   else
-    resolved=$(wget -qO- --max-redirect=5 "$latest_url" >/dev/null && echo "")
+    echo "curl or wget is required" >&2
+    exit 1
   fi
-  VERSION=$(basename "$resolved")
 fi
 
 case "$VERSION" in
@@ -117,9 +127,17 @@ if [ "$actual" != "$expected" ]; then
 fi
 
 if command -v gh >/dev/null 2>&1; then
-  if ! gh attestation verify "${TMPDIR_TG}/${ASSET}" --repo "$REPO"; then
-    echo "gh attestation verify failed" >&2
-    exit 1
+  gh_out="${TMPDIR_TG}/gh-attest.log"
+  if gh attestation verify "${TMPDIR_TG}/${ASSET}" --repo "$REPO" >"$gh_out" 2>&1; then
+    :
+  else
+    if grep -Eiq 'not logged|not authenticated|gh auth login|authentication required|HTTP 401|unauthorized|offline|network|Could not resolve|No such host|Connection refused|timed out|timeout' "$gh_out"; then
+      echo "warning: gh is installed but attestation verify could not complete (not logged in or offline); SHA-256 matched, continuing" >&2
+    else
+      echo "gh attestation verify failed" >&2
+      cat "$gh_out" >&2
+      exit 1
+    fi
   fi
 fi
 

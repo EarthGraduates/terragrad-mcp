@@ -402,12 +402,128 @@ test("runner.json concurrent lock serializes profile writes", async () => {
 test("install.sh passes bash -n and contains required safety checks", () => {
   const script = path.join(ROOT, "scripts", "install.sh");
   execFileSync("bash", ["-n", script]);
+  execFileSync("sh", ["-n", script]);
   const src = fs.readFileSync(script, "utf8");
   assert.match(src, /umask 077/);
   assert.match(src, /trap 'rm -rf "\$TMPDIR_TG"' EXIT/);
   assert.match(src, /SHA256SUMS\.txt/);
   assert.match(src, /terragrad-linux-x64/);
   assert.match(src, /gh attestation verify/);
+  assert.match(src, /api.github.com\/repos\/\$\{REPO\}\/releases\/latest/);
+  assert.doesNotMatch(src, /wget -qO- --max-redirect=5 "\$latest_url" >\/dev\/null && echo ""/);
+});
+
+test("runUpgrade refuses under Node and does not replace process.execPath", async () => {
+  const { runUpgrade, NPM_UPGRADE_MESSAGE } = await import("../src/cli/upgrade.js");
+  const { isStandaloneBinary } = await import("../src/cli/launch.js");
+  assert.equal(isStandaloneBinary(), false);
+  let err = "";
+  const code = await runUpgrade({
+    stdout: { write() {} },
+    stderr: { write(s) { err += s; } },
+    fetchImpl: async () => { throw new Error("upgrade must not download when not standalone"); },
+    execPath: process.execPath,
+  });
+  assert.equal(code, 1);
+  assert.match(err, /npm install -g terragrad-mcp@latest/);
+  assert.equal(err.includes(NPM_UPGRADE_MESSAGE), true);
+  const cli = spawnSync(process.execPath, [BIN, "upgrade"], { encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /standalone binary/);
+});
+
+test("attestation classifier warns on unauthenticated gh and fails on digest mismatch", async () => {
+  const { classifyAttestationResult } = await import("../src/cli/upgrade.js");
+  assert.equal(classifyAttestationResult({ status: 0 }).action, "ok");
+  assert.equal(classifyAttestationResult({ error: { code: "ENOENT" } }).action, "skip");
+  assert.equal(classifyAttestationResult({ status: 1, stderr: "gh: not logged in. run gh auth login" }).action, "warn");
+  assert.equal(classifyAttestationResult({ status: 1, stderr: "network is unreachable" }).action, "warn");
+  assert.equal(classifyAttestationResult({ status: 1, stderr: "signature mismatch / digest verification failed" }).action, "fail");
+});
+
+test("uninstall --purge-keys removes per-bot ~/.terragrad/<slug>/bot.key files", async () => {
+  const { runUninstall } = await import("../src/cli/uninstall.js");
+  const home = tmp("tg-home-");
+  const slugDir = path.join(home, ".terragrad", "cli-bot-aa06");
+  fs.mkdirSync(slugDir, { recursive: true });
+  const key = path.join(slugDir, "bot.key");
+  fs.writeFileSync(key, "tgb_secret\n", { mode: 0o600 });
+  const specified = path.join(home, "custom-home");
+  fs.mkdirSync(specified, { recursive: true });
+  fs.writeFileSync(path.join(specified, "bot.key"), "tgb_other\n", { mode: 0o600 });
+  let out = "";
+  await runUninstall(
+    { purgeKeys: true, home: specified, target: "cursor" },
+    { env: { HOME: home, USERPROFILE: home, PATH: "" }, stdout: { write(s) { out += s; } }, stderr: { write() {} } },
+  );
+  assert.equal(fs.existsSync(key), false);
+  assert.equal(fs.existsSync(path.join(specified, "bot.key")), false);
+});
+
+test("service units include the Node script path for npm installs", async () => {
+  const { renderSystemdUnit, renderLaunchAgent } = await import("../src/cli/service.js");
+  const { runnerLaunch } = await import("../src/cli/launch.js");
+  const launch = runnerLaunch({ execPath: "/usr/bin/node", argv1: "/opt/terragrad-mcp/bin/terragrad.js" });
+  assert.deepEqual(launch.prefixArgs, ["/opt/terragrad-mcp/bin/terragrad.js"]);
+  const unit = renderSystemdUnit({
+    profile: "dsh",
+    command: launch.command,
+    prefixArgs: launch.prefixArgs,
+    configPath: "/home/u/.terragrad/runner/runner.json",
+  });
+  assert.match(unit, /ExecStart=\/usr\/bin\/node \/opt\/terragrad-mcp\/bin\/terragrad.js runner start/);
+  const plist = renderLaunchAgent({
+    profile: "dsh",
+    command: launch.command,
+    prefixArgs: launch.prefixArgs,
+    configPath: "/home/u/.terragrad/runner/runner.json",
+    logPath: "/tmp/runner.log",
+  });
+  assert.match(plist, /<string>\/opt\/terragrad-mcp\/bin\/terragrad.js<\/string>/);
+});
+
+test("decryptApproved accepts bot_name and expires_at from sealed_payload wrapper fields", () => {
+  const cli = generateCliKeyPair();
+  const sealed = sealDevicePayload({
+    cliPkRaw: cli.pk,
+    sessionId: "sess_1",
+    userCode: "ABCD-EFGH",
+    switchId: "sw_1",
+    botId: "bot_1",
+    botName: "cli-bot",
+    connectionMode: "local_mcp",
+    expiresAt: "2026-12-30T12:00:00.000Z",
+    plaintextObj: {
+      protocol_version: "1",
+      bot_api_key: "tgb_secret",
+      bot_id: "bot_1",
+      switch_id: "sw_1",
+      bot_name: "cli-bot",
+      terragrad_home_slug: "cli-bot",
+      connection_mode: "local_mcp",
+      expires_at: "2026-12-30T12:00:00.000Z",
+      hub_url: "https://example.test",
+    },
+  });
+  const session = {
+    keys: cli,
+    sessionId: "sess_1",
+    userCode: "ABCD-EFGH",
+    connectionMode: "local_mcp",
+  };
+  const opened = decryptApproved(session, {
+    session_id: "sess_1",
+    user_code: "ABCD-EFGH",
+    switch_id: "sw_1",
+    bot_id: "bot_1",
+    sealed_payload: {
+      ...sealed.envelope,
+      bot_name: "cli-bot",
+      expires_at: "2026-12-30T12:00:00.000Z",
+      connection_mode: "local_mcp",
+    },
+  });
+  assert.equal(opened.inner.bot_api_key, "tgb_secret");
 });
 
 test("MCP tools/call with missing TERRAGRAD_API_KEY_FILE returns the dedicated error", async () => {

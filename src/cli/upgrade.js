@@ -1,10 +1,13 @@
 // Self-upgrade. Windows stages .exe.new and applies with --apply.
+// Only a compiled standalone binary may replace itself. npm/Node installs must not
+// overwrite process.execPath (the node/bun runtime).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { GITHUB_REPO, cliVersion } from "./meta.js";
+import { isStandaloneBinary } from "./launch.js";
 
 const ASSETS = {
   "darwin-arm64": "terragrad-darwin-arm64",
@@ -13,6 +16,12 @@ const ASSETS = {
   "linux-arm64": "terragrad-linux-arm64",
   "win32-x64": "terragrad-windows-x64.exe",
 };
+
+export const NPM_UPGRADE_MESSAGE =
+  "terragrad upgrade can only replace a compiled standalone binary. " +
+  "This process is running under Node/npm, so the runtime executable was left unchanged. " +
+  "Upgrade with: npm install -g terragrad-mcp@latest " +
+  "or install the standalone binary from GitHub Releases.";
 
 export function currentAssetName(platform = process.platform, arch = process.arch) {
   const key = platform + "-" + arch;
@@ -43,6 +52,21 @@ async function download(url, dest, fetchImpl) {
   fs.writeFileSync(dest, buf);
 }
 
+export function classifyAttestationResult(gh) {
+  if (!gh) return { action: "skip" };
+  if (gh.error && gh.error.code === "ENOENT") return { action: "skip" };
+  if (gh.status === 0 && !gh.error) return { action: "ok" };
+  const text = String((gh.stderr || "") + "\n" + (gh.stdout || "") + "\n" + (gh.error && gh.error.message || "")).toLowerCase();
+  const soft = /not logged|not authenticated|gh auth login|authentication required|http 401|unauthorized|offline|network|could not resolve|no such host|connection refused|timed out|timeout|tls|proxy|dial tcp|unavailable/;
+  if (gh.error || soft.test(text)) return { action: "warn", reason: text.trim() || "gh attestation verify unavailable" };
+  return { action: "fail", reason: text.trim() || "gh attestation verify failed" };
+}
+
+function refuseNonStandalone(stderr) {
+  stderr.write(NPM_UPGRADE_MESSAGE + "\n");
+  return 1;
+}
+
 export async function runUpgrade({
   version,
   apply = false,
@@ -50,7 +74,11 @@ export async function runUpgrade({
   stderr = process.stderr,
   fetchImpl = fetch,
   execPath = process.execPath,
+  standalone = isStandaloneBinary(),
+  spawn = spawnSync,
 } = {}) {
+  if (!standalone) return refuseNonStandalone(stderr);
+
   const exe = execPath;
   if (process.platform === "win32" && apply) {
     return applyWindows(exe, stdout, stderr);
@@ -77,11 +105,12 @@ export async function runUpgrade({
     const expected = parseSums(fs.readFileSync(sumsPath, "utf8"), asset);
     const actual = sha256File(binPath);
     if (actual !== expected) throw new Error("SHA-256 mismatch for " + asset);
-    const gh = spawnSync("gh", ["attestation", "verify", binPath, "--repo", GITHUB_REPO], { encoding: "utf8" });
-    if (gh.error && gh.error.code !== "ENOENT") {
-      stderr.write("gh attestation verify failed\n");
-    } else if (gh.status && gh.status !== 0 && !gh.error) {
-      throw new Error("gh attestation verify failed");
+
+    const gh = spawn("gh", ["attestation", "verify", binPath, "--repo", GITHUB_REPO], { encoding: "utf8" });
+    const verdict = classifyAttestationResult(gh);
+    if (verdict.action === "fail") throw new Error("gh attestation verify failed");
+    if (verdict.action === "warn") {
+      stderr.write("warning: gh is installed but attestation verify could not complete (not logged in or offline); SHA-256 matched, continuing\n");
     }
 
     if (process.platform === "win32") {
@@ -131,6 +160,7 @@ function applyWindows(exe, stdout, stderr) {
 
 export function cleanupWindowsOld(execPath = process.execPath) {
   if (process.platform !== "win32") return;
+  if (!isStandaloneBinary()) return;
   const old = execPath.replace(/\.exe$/i, "") + ".exe.old";
   try { if (fs.existsSync(old)) fs.unlinkSync(old); } catch { /* ignore */ }
 }

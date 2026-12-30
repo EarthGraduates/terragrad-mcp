@@ -13,18 +13,7 @@ import { slugify, assertSafeSlug, assertSafeBotName, connectionModeFromCli } fro
 import { runCheck } from "../runner/check.js";
 import { writeServiceUnit } from "./service.js";
 import { DEFAULT_SYSTEM_PATH } from "../runner/env.js";
-
-function mcpLaunch() {
-  const argv1 = process.argv[1] || "";
-  const base = path.basename(process.execPath).replace(/\.exe$/i, "");
-  if (base === "terragrad" || base === "terragrad-mcp") {
-    return { command: process.execPath, args: ["mcp"] };
-  }
-  if (argv1.endsWith(".js")) {
-    return { command: process.execPath, args: [path.resolve(argv1), "mcp"] };
-  }
-  return { command: process.execPath, args: ["mcp"] };
-}
+import { mcpLaunch, runnerLaunch } from "./launch.js";
 
 async function prompt(question, stdin, stdout) {
   const rl = readline.createInterface({ input: stdin, output: stdout });
@@ -235,9 +224,11 @@ export async function runSetup(opts, io = {}) {
     if (!opts.yes && stdin.isTTY) {
       const yn = await prompt("Install a user service unit? [y/N]: ", stdin, stdout);
       if (yn === "y" || yn === "Y") {
+        const launch = runnerLaunch();
         const unit = writeServiceUnit({
           profile: runnerProfile.name,
-          command: mcpLaunch().command,
+          command: launch.command,
+          prefixArgs: launch.prefixArgs,
           configPath: written.path,
           homeDir: env.HOME || os.homedir(),
           logPath: path.join(terragradHome, "runner.log"),

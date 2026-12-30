@@ -14,6 +14,7 @@ function readEmbedded(name) {
     if (name === "version") return unwrapDefine(TERRAGRAD_EMBEDDED_VERSION);
     if (name === "commit") return unwrapDefine(TERRAGRAD_EMBEDDED_COMMIT);
     if (name === "run") return unwrapDefine(TERRAGRAD_EMBEDDED_RUN_ID);
+    if (name === "standalone") return unwrapDefine(TERRAGRAD_STANDALONE);
   } catch {
     /* not compiled with --define */
   }

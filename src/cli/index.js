@@ -34,7 +34,7 @@ Usage:
   terragrad mcp                   Run the stdio MCP server
   terragrad runner check|start|stop|status [--config <path>] [--profile <name>]
   terragrad verify-invite <invite-url-or-fragment> [peer-alias]
-  terragrad uninstall [--target <client-id>|runner] [--profile <name>] [--purge-keys]
+  terragrad uninstall [--target <client-id>|runner] [--profile <name>] [--home <dir>] [--purge-keys]
   terragrad upgrade [--version <tag>] [--apply]
   terragrad --version | --help
 
@@ -66,6 +66,7 @@ export function parseArgv(argv) {
     else if (a === "--name") out.flags.name = argv[++i];
     else if (a === "--workdir") out.flags.workdir = argv[++i];
     else if (a === "--config") out.flags.config = argv[++i];
+    else if (a === "--home") out.flags.home = argv[++i];
     else if (a === "--version" || a === "-v") {
       if (argv.includes("upgrade")) out.flags.version = argv[++i];
       else out.flags.versionFlag = true;
@@ -199,6 +200,7 @@ export async function runCli(argv, { mcpDefault = false, stdout = process.stdout
         profile: parsed.flags.profile,
         purgeKeys: parsed.flags.purgeKeys,
         config: parsed.flags.config,
+        home: parsed.flags.home,
       }, { stdout, stderr });
     }
     if (cmd === "upgrade") {

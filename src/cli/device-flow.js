@@ -122,9 +122,17 @@ export async function pollDeviceFlow(session, {
   throw err;
 }
 
+function aadField(outer, name) {
+  if (outer && outer[name]) return outer[name];
+  const sealed = outer && outer.sealed_payload;
+  if (sealed && typeof sealed === "object" && sealed[name]) return sealed[name];
+  return "";
+}
+
 export function decryptApproved(session, outer) {
-  const botName = outer.bot_name;
-  const expiresAt = outer.expires_at;
+  const botName = aadField(outer, "bot_name");
+  const expiresAt = aadField(outer, "expires_at");
+  const connectionMode = aadField(outer, "connection_mode") || session.connectionMode;
   if (!botName || !expiresAt) {
     throw new Error("poll response missing bot_name or expires_at required for AAD");
   }
@@ -137,7 +145,7 @@ export function decryptApproved(session, outer) {
     switchId: outer.switch_id,
     botId: outer.bot_id,
     botName,
-    connectionMode: session.connectionMode,
+    connectionMode,
     expiresAt,
   });
   if (String(inner.switch_id) !== String(outer.switch_id) || String(inner.bot_id) !== String(outer.bot_id)) {
@@ -146,7 +154,8 @@ export function decryptApproved(session, outer) {
   if (String(inner.protocol_version) !== "1") {
     throw new Error("inner protocol_version mismatch");
   }
-  if (String(inner.connection_mode) !== String(session.connectionMode)) {
+  if (String(inner.connection_mode) !== String(session.connectionMode)
+      && String(inner.connection_mode) !== String(connectionMode)) {
     throw new Error("inner connection_mode mismatch");
   }
   assertSafeBotName(inner.bot_name);
