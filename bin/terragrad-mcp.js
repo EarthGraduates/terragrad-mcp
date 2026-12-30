@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // terragrad-mcp — stdio MCP server (newline-delimited JSON-RPC 2.0) for Terragrad BotHub.
 // stdout carries ONLY JSON-RPC messages; diagnostics go to stderr.
+// No-argument invocation remains the v0.4.x MCP server. Subcommands match the unified CLI
+// when present, except that a bare start still launches MCP.
+import { runCli } from "../src/cli/index.js";
 import { runStdioServer, SERVER_VERSION } from "../src/server.js";
-import { createKeystore } from "../src/keystore.js";
+import { createKeystore, resolveHome } from "../src/keystore.js";
 import { parseInviteFragment } from "../src/invite.js";
 import { runRunnerCli } from "../src/runner/cli.js";
 import { acquireHomeLock } from "../src/runner/lock.js";
-import { resolveHome } from "../src/keystore.js";
 
 const HELP = `terragrad-mcp ${SERVER_VERSION}
 
@@ -20,11 +22,13 @@ Usage:
   terragrad-mcp verify-invite <invite>  Pin the peer SRIK from a local invite fragment
   terragrad-mcp runner check [--config <path>] [--profile <name>]
   terragrad-mcp runner start [--config <path>] [--profile <name>]
+  terragrad-mcp runner stop [--config <path>] [--profile <name>]
   terragrad-mcp runner status [--config <path>] [--profile <name>]
 
 Environment:
   TERRAGRAD_API_KEY    Bot API key (tgb_...) issued for your bot via the Switch Console.
-                       Required for tools/call; initialize and tools/list work without it.
+                       Takes priority over TERRAGRAD_API_KEY_FILE.
+  TERRAGRAD_API_KEY_FILE  Absolute path to a 0600 file containing the bot API key.
   TERRAGRAD_HUB_URL    Hub base URL (default: https://terragrad-hub.jackczp.workers.dev)
   TERRAGRAD_TRANSPORT  auto (default) | mcp | a2a
                        auto: call POST <hub>/mcp, fall back to POST <hub>/a2a if /mcp is unavailable
@@ -90,4 +94,9 @@ if (args[0] === "runner") {
   process.exit(code);
 }
 
-runStdioServer({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, env: process.env });
+if (args[0] && !args[0].startsWith("-")) {
+  const code = await runCli(args, { mcpDefault: true });
+  if (code !== null && code !== undefined) process.exit(code);
+} else {
+  runStdioServer({ stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, env: process.env });
+}

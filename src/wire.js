@@ -1,3 +1,5 @@
+export { resolveApiKey, readApiKeyFile, ApiKeyError } from "./api-key.js";
+
 export const E2EE_V = 1;
 export const SECURITY_PLAINTEXT = "plaintext_tls";
 export const SECURITY_E2EE_V1 = "e2ee_v1";

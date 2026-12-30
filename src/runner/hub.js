@@ -20,7 +20,7 @@ export function createRunnerHub({ hubUrl, apiKey, timeoutMs }) {
           "Content-Type": "application/json",
           Accept: "application/json",
           Authorization: "Bearer " + apiKey,
-          "User-Agent": "terragrad-mcp-runner/0.4.0",
+          "User-Agent": "terragrad-mcp-runner/0.5.0",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: "runner-" + (++seq), method, params: params || {} }),
         signal: controller.signal,
