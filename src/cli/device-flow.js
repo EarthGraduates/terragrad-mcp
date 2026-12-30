@@ -132,7 +132,7 @@ function aadField(outer, name) {
 export function decryptApproved(session, outer) {
   const botName = aadField(outer, "bot_name");
   const expiresAt = aadField(outer, "expires_at");
-  const connectionMode = aadField(outer, "connection_mode") || session.connectionMode;
+  const connectionMode = session.connectionMode;
   if (!botName || !expiresAt) {
     throw new Error("poll response missing bot_name or expires_at required for AAD");
   }
@@ -154,8 +154,7 @@ export function decryptApproved(session, outer) {
   if (String(inner.protocol_version) !== "1") {
     throw new Error("inner protocol_version mismatch");
   }
-  if (String(inner.connection_mode) !== String(session.connectionMode)
-      && String(inner.connection_mode) !== String(connectionMode)) {
+  if (String(inner.connection_mode) !== String(session.connectionMode)) {
     throw new Error("inner connection_mode mismatch");
   }
   assertSafeBotName(inner.bot_name);

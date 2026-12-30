@@ -62,7 +62,9 @@ export async function runUninstall(opts, { env = process.env, stdout = process.s
   const ids = target && target !== "runner" ? [target] : scan.clients.map((c) => c.id);
   for (const id of ids) {
     try {
-      const profile = opts.profile || ((scan.clients.find((c) => c.id === "dsh") || {}).profiles || [])[0];
+      const dshProfiles = ((scan.clients.find((c) => c.id === "dsh") || {}).profiles || []);
+      const profile = opts.profile || dshProfiles[0];
+      if (id === "dsh" && !profile) continue;
       const r = removeClientConfig(id, { env, profile });
       if (r && r.removed !== false) stdout.write("Removed terragrad from " + id + " (" + r.path + ")\n");
     } catch (e) {

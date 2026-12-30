@@ -526,6 +526,61 @@ test("decryptApproved accepts bot_name and expires_at from sealed_payload wrappe
   assert.equal(opened.inner.bot_api_key, "tgb_secret");
 });
 
+test("decryptApproved binds connection_mode to the local session and ignores outer runner claims", () => {
+  const cli = generateCliKeyPair();
+  const sealed = sealDevicePayload({
+    cliPkRaw: cli.pk,
+    sessionId: "sess_1",
+    userCode: "ABCD-EFGH",
+    switchId: "sw_1",
+    botId: "bot_1",
+    botName: "cli-bot",
+    connectionMode: "runner",
+    expiresAt: "2026-12-30T12:00:00.000Z",
+    plaintextObj: {
+      protocol_version: "1",
+      bot_api_key: "tgb_secret",
+      bot_id: "bot_1",
+      switch_id: "sw_1",
+      bot_name: "cli-bot",
+      terragrad_home_slug: "cli-bot",
+      connection_mode: "runner",
+      expires_at: "2026-12-30T12:00:00.000Z",
+      hub_url: "https://example.test",
+    },
+  });
+  const session = {
+    keys: cli,
+    sessionId: "sess_1",
+    userCode: "ABCD-EFGH",
+    connectionMode: "local_mcp",
+  };
+  assert.throws(() => decryptApproved(session, {
+    session_id: "sess_1",
+    user_code: "ABCD-EFGH",
+    switch_id: "sw_1",
+    bot_id: "bot_1",
+    bot_name: "cli-bot",
+    expires_at: "2026-12-30T12:00:00.000Z",
+    connection_mode: "runner",
+    sealed_payload: {
+      ...sealed.envelope,
+      connection_mode: "runner",
+    },
+  }), /decryption failed|connection_mode mismatch/);
+});
+
+test("uninstall skips DSH cleanly when no profile exists", async () => {
+  const { runUninstall } = await import("../src/cli/uninstall.js");
+  const home = tmp("tg-home-");
+  let err = "";
+  await runUninstall(
+    { target: "dsh" },
+    { env: { HOME: home, USERPROFILE: home, PATH: "" }, stdout: { write() {} }, stderr: { write(s) { err += s; } } },
+  );
+  assert.equal(err, "");
+});
+
 test("MCP tools/call with missing TERRAGRAD_API_KEY_FILE returns the dedicated error", async () => {
   const home = tmp();
   const missing = path.join(home, "no-such.key");
