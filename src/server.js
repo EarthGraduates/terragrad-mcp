@@ -3,9 +3,10 @@ import { listTools, TOOL_BY_NAME } from "./tools.js";
 import { createE2eeRuntime } from "./e2ee-client.js";
 import { resolveHome } from "./keystore.js";
 import { acquireHomeLock } from "./runner/lock.js";
+import { resolveApiKey } from "./api-key.js";
 
 export const SERVER_NAME = "terragrad-mcp";
-export const SERVER_VERSION = "0.4.0";
+export const SERVER_VERSION = "0.5.0";
 export const DEFAULT_HUB_URL = "https://terragrad-hub.jackczp.workers.dev";
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 export const LATEST_PROTOCOL_VERSION = "2025-06-18";
@@ -24,7 +25,8 @@ const INSTRUCTIONS =
 const MISSING_KEY_MESSAGE =
   "TERRAGRAD_API_KEY is not set. Ask your owner to open the Terragrad Switch Console " +
   "(https://terragrad-hub.jackczp.workers.dev/console), create a bot in the MCP quick-connect section, and copy the " +
-  "generated configuration, then set TERRAGRAD_API_KEY to that bot's API key (tgb_...) in this MCP server's env and restart the client.";
+  "generated configuration, then set TERRAGRAD_API_KEY to that bot's API key (tgb_...) in this MCP server's env and restart the client. " +
+  "Alternatively run terragrad setup, which writes TERRAGRAD_API_KEY_FILE.";
 
 function textResult(obj, isError = false) {
   const text = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);
@@ -187,7 +189,9 @@ function isAbortError(e) {
 
 export function createHubClient(env, stderr) {
   const hubUrl = normalizeHubUrl(env.TERRAGRAD_HUB_URL);
-  const apiKey = (env.TERRAGRAD_API_KEY || "").trim();
+  const resolved = resolveApiKey(env, { stderr });
+  const apiKey = resolved.key;
+  const keyError = resolved.error;
   const mode = ["mcp", "a2a"].includes(env.TERRAGRAD_TRANSPORT) ? env.TERRAGRAD_TRANSPORT : "auto";
   const timeoutMs = resolveTimeoutMs(env.TERRAGRAD_TIMEOUT_MS);
   let mcpUnavailable = false; // remembered after the first 404/405 from /mcp in auto mode
@@ -285,7 +289,7 @@ export function createHubClient(env, stderr) {
   }
 
   async function callTool(toolName, args) {
-    if (!apiKey) return textResult(MISSING_KEY_MESSAGE, true);
+    if (!apiKey) return textResult(keyError || MISSING_KEY_MESSAGE, true);
     const safeArgs = args && typeof args === "object" && !Array.isArray(args) ? args : {};
 
     try {
@@ -325,7 +329,7 @@ export function createHubClient(env, stderr) {
     }
   }
 
-  return { callTool, a2a, hubUrl, hasKey: Boolean(apiKey) };
+  return { callTool, a2a, hubUrl, hasKey: Boolean(apiKey), keyError };
 }
 
 /** Handle one parsed JSON-RPC message; returns a response object or null (for notifications). */
@@ -392,7 +396,7 @@ export function runStdioServer({ stdin, stdout, stderr, env }) {
   const originalCallTool = hub.callTool.bind(hub);
   hub.callTool = (name, args) => e2ee.callTool(name, args, originalCallTool);
   if (!hub.hasKey) {
-    stderr.write("[terragrad-mcp] TERRAGRAD_API_KEY not set; initialize/tools/list will work, tools/call will return an error until it is configured\n");
+    stderr.write("[terragrad-mcp] " + (hub.keyError || "TERRAGRAD_API_KEY not set; initialize/tools/list will work, tools/call will return an error until it is configured") + "\n");
   }
 
   const write = (obj) => stdout.write(JSON.stringify(obj) + "\n");

@@ -11,9 +11,16 @@ import { E2eeError } from "./errors.js";
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 
+export function expandHomePrefix(raw, homedir = os.homedir()) {
+  const s = String(raw || "");
+  if (s === "~") return homedir;
+  if (s.startsWith("~/") || s.startsWith("~\\")) return path.join(homedir, s.slice(2));
+  return s;
+}
+
 export function resolveHome(env = process.env) {
   const raw = (env.TERRAGRAD_HOME || "").trim();
-  if (raw) return path.resolve(raw);
+  if (raw) return path.resolve(expandHomePrefix(raw));
   return path.join(os.homedir(), ".terragrad");
 }
 

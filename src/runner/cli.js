@@ -2,6 +2,7 @@ import { resolveConfigPath } from "./config.js";
 import { runCheck } from "./check.js";
 import { runStatus } from "./status.js";
 import { startRunner } from "./runner.js";
+import { stopRunner } from "../cli/service.js";
 
 function parseRunnerArgs(argv) {
   const out = { cmd: argv[0], config: undefined, profile: undefined };
@@ -34,6 +35,14 @@ export async function runRunnerCli(argv, { stdout = process.stdout, stderr = pro
       return 1;
     }
   }
-  stderr.write("usage: terragrad-mcp runner check|start|status [--config <path>] [--profile <name>]\n");
+  if (args.cmd === "stop") {
+    try {
+      return stopRunner({ configPath, profileName: args.profile, stdout, stderr });
+    } catch (e) {
+      stderr.write("[terragrad-mcp] runner stop failed: " + (e && e.message ? e.message : e) + "\n");
+      return 1;
+    }
+  }
+  stderr.write("usage: terragrad-mcp runner check|start|stop|status [--config <path>] [--profile <name>]\n");
   return 2;
 }

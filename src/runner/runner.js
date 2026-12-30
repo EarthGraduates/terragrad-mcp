@@ -235,7 +235,7 @@ async function handleMessage(ctx, msg) {
       payload: {
         tg_task: "v1", kind: "task.ack", task_id: gate.task.task_id,
         status: "queued", queue_expires_at: rec.queue_expires_at, capabilities: CAPABILITIES,
-        runner_version: "0.4.0",
+        runner_version: "0.5.0",
       },
     });
     audit.lifecycle({

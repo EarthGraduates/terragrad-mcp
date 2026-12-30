@@ -137,7 +137,7 @@ after(() => new Promise((r) => mock.close(r)));
 // ---------- Tests ----------
 
 test("CLI --version and --help", () => {
-  assert.equal(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim(), "0.4.0");
+  assert.equal(execFileSync(process.execPath, [BIN, "--version"], { encoding: "utf8" }).trim(), "0.5.0");
   const help = execFileSync(process.execPath, [BIN, "--help"], { encoding: "utf8" });
   assert.match(help, /TERRAGRAD_API_KEY/);
   assert.match(help, /TERRAGRAD_HUB_URL/);

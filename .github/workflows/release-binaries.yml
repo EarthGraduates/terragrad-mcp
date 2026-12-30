@@ -1,0 +1,88 @@
+name: release-binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  BUN_VERSION: "1.5.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Record Bun version
+        run: bun --version
+
+      - name: Cross-compile standalone binaries
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT="${GITHUB_SHA}"
+          RUN_ID="${GITHUB_RUN_ID}"
+          mkdir -p dist
+          build() {
+            target="$1"
+            outfile="$2"
+            bun build --compile --target="$target" \
+              --define "TERRAGRAD_EMBEDDED_VERSION=\"${VERSION}\"" \
+              --define "TERRAGRAD_EMBEDDED_COMMIT=\"${COMMIT}\"" \
+              --define "TERRAGRAD_EMBEDDED_RUN_ID=\"${RUN_ID}\"" \
+              --outfile "dist/${outfile}" \
+              bin/terragrad.js
+          }
+          build bun-darwin-arm64 terragrad-darwin-arm64
+          build bun-darwin-x64 terragrad-darwin-x64
+          build bun-linux-x64 terragrad-linux-x64
+          build bun-linux-arm64 terragrad-linux-arm64
+          build bun-windows-x64 terragrad-windows-x64.exe
+          chmod 0755 dist/terragrad-linux-x64
+          ./dist/terragrad-linux-x64 --version
+          (
+            cd dist
+            sha256sum terragrad-darwin-arm64 terragrad-darwin-x64 terragrad-linux-x64 terragrad-linux-arm64 terragrad-windows-x64.exe > SHA256SUMS.txt
+          )
+          cp scripts/install.sh dist/install.sh
+          cp scripts/install.ps1 dist/install.ps1
+
+      - name: Attest binaries and checksums
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/terragrad-darwin-arm64
+            dist/terragrad-darwin-x64
+            dist/terragrad-linux-x64
+            dist/terragrad-linux-arm64
+            dist/terragrad-windows-x64.exe
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/terragrad-darwin-arm64
+            dist/terragrad-darwin-x64
+            dist/terragrad-linux-x64
+            dist/terragrad-linux-arm64
+            dist/terragrad-windows-x64.exe
+            dist/SHA256SUMS.txt
+            dist/install.sh
+            dist/install.ps1
+          body: |
+            Terragrad CLI ${{ github.ref_name }}
+            Built with Bun ${{ env.BUN_VERSION }}
+            Commit ${{ github.sha }}
+            CLI is open-source and publicly downloadable. Terragrad Hub control plane is in Private Preview.
+            npm publish is a separate step and is not performed by this workflow.
